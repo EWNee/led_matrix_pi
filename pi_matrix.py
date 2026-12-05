@@ -14,7 +14,8 @@ from urllib.request import Request, urlopen
 from PIL import Image, ImageDraw
 
 from telemetry_protocol import (
-    PROTOCOL_VERSION, REQUEST, RESPONSE, SERVICE_UUID, TELEMETRY_TIMEOUT, TELEMETRY_UUID,
+    PAGE_COMMAND, PAGE_CONTROL_UUID, PROTOCOL_VERSION, REQUEST, RESPONSE,
+    SERVICE_UUID, TELEMETRY_TIMEOUT, TELEMETRY_UUID,
 )
 
 
@@ -356,7 +357,7 @@ class MatrixApp:
         self.show_frame(render_page(page, now, readings, status, weather=weather), caption)
 
 
-def start_bluetooth(telemetry):
+def start_bluetooth(telemetry, change_page):
     """Export the telemetry service on a powered BlueZ adapter."""
     import dbus
     import dbus.service
@@ -372,6 +373,7 @@ def start_bluetooth(telemetry):
     app_path = "/org/ledmatrix/telemetry"
     service_path = f"{app_path}/service"
     characteristic_path = f"{service_path}/data"
+    page_control_path = f"{service_path}/page"
     advertisement_path = "/org/ledmatrix/advertisement"
 
     class ExportedObject(dbus.service.Object):
@@ -390,6 +392,7 @@ def start_bluetooth(telemetry):
             return {
                 service_path: {service.interface: service.values},
                 characteristic_path: {characteristic.interface: characteristic.values},
+                page_control_path: {page_control.interface: page_control.values},
             }
 
     class NotPermitted(dbus.DBusException):
@@ -401,7 +404,31 @@ def start_bluetooth(telemetry):
     class InvalidPacket(dbus.DBusException):
         _dbus_error_name = "org.bluez.Error.Failed"
 
-    class Characteristic(ExportedObject):
+    class WriteCharacteristic(ExportedObject):
+        def __init__(self, path, uuid, flags, packet, receive):
+            super().__init__(path, characteristic_interface, {
+                "UUID": uuid,
+                "Service": dbus.ObjectPath(service_path),
+                "Flags": dbus.Array(flags, signature="s"),
+            })
+            self.packet_size = packet.size
+            self.receive = receive
+
+        @dbus.service.method(
+            characteristic_interface, in_signature="aya{sv}", byte_arrays=True,
+            sender_keyword="sender",
+        )
+        def WriteValue(self, value, options, sender):
+            if sender != bluez or options.get("offset", 0) or options.get("prepare-authorize"):
+                raise NotPermitted()
+            if len(value) != self.packet_size:
+                raise InvalidLength()
+            try:
+                self.receive(value)
+            except ValueError as error:
+                raise InvalidPacket(str(error)) from error
+
+    class TelemetryCharacteristic(WriteCharacteristic):
         @dbus.service.signal(properties, signature="sa{sv}as")
         def PropertiesChanged(self, interface, changed, invalidated):
             pass
@@ -422,19 +449,11 @@ def start_bluetooth(telemetry):
             telemetry.send = None
             telemetry.pending = None
 
-        @dbus.service.method(
-            characteristic_interface, in_signature="aya{sv}", byte_arrays=True,
-            sender_keyword="sender",
-        )
-        def WriteValue(self, value, options, sender):
-            if sender != bluez or options.get("offset", 0) or options.get("prepare-authorize"):
-                raise NotPermitted()
-            if len(value) != RESPONSE.size:
-                raise InvalidLength()
-            try:
-                telemetry.receive(value)
-            except ValueError as error:
-                raise InvalidPacket(str(error)) from error
+    def receive_page_command(packet):
+        version, step = PAGE_COMMAND.unpack(packet)
+        if version != PROTOCOL_VERSION or step not in (-1, 1):
+            raise ValueError("Invalid page command")
+        change_page(step)
 
     class Advertisement(ExportedObject):
         @dbus.service.method(advertisement_interface)
@@ -468,11 +487,14 @@ def start_bluetooth(telemetry):
         service = ExportedObject(service_path, service_interface, {
             "UUID": SERVICE_UUID, "Primary": dbus.Boolean(True),
         })
-        characteristic = Characteristic(characteristic_path, characteristic_interface, {
-            "UUID": TELEMETRY_UUID,
-            "Service": dbus.ObjectPath(service_path),
-            "Flags": dbus.Array(["notify", "encrypt-notify", "encrypt-write"], signature="s"),
-        })
+        characteristic = TelemetryCharacteristic(
+            characteristic_path, TELEMETRY_UUID,
+            ["notify", "encrypt-notify", "encrypt-write"], RESPONSE, telemetry.receive,
+        )
+        page_control = WriteCharacteristic(
+            page_control_path, PAGE_CONTROL_UUID, ["encrypt-write"],
+            PAGE_COMMAND, receive_page_command,
+        )
         Application(bus, app_path)
         Advertisement(advertisement_path, advertisement_interface, {
             "Type": "peripheral",
@@ -521,7 +543,7 @@ def main():
 
     try:
         try:
-            bus = start_bluetooth(telemetry)
+            bus = start_bluetooth(telemetry, app.change_page)
         except (ImportError, RuntimeError) as error:
             print(f"Bluetooth telemetry unavailable: {error}", file=sys.stderr)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)

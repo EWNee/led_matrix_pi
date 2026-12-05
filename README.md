@@ -83,7 +83,8 @@ sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page Weather
 sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "PC Telemetry"
 ```
 
-Choose the page at launch. Physical joystick input is still to be implemented.
+Choose the starting page at launch. Use the Windows companion to switch
+pages over Bluetooth. Physical joystick input is still to be implemented.
 Press Ctrl+C to clear the panel and exit. Physical panel output and the
 Bluetooth connection require hardware testing.
 
@@ -96,7 +97,7 @@ every ten minutes while the page is visible. Failed requests show `NO DATA`
 and retry after one minute.
 [NWS API documentation](https://www.weather.gov/documentation/services-web-api)
 
-## Bluetooth telemetry
+## Bluetooth page controls and telemetry
 
 Enable Bluetooth with `bluetoothctl power on`. For first-time pairing, open
 `bluetoothctl` in another terminal and enter the following commands. Keep
@@ -108,19 +109,25 @@ default-agent
 pairable on
 ```
 
-Run `Launch-PC-Telemetry.cmd` from the Windows companion repository and select
-`PC Telemetry` on the Pi. The Pi advertises the service while its app runs
-and requests readings once per second while the telemetry page is visible.
-Replies require an encrypted connection. After five seconds without a valid
-reply the panel shows `PC OFFLINE`. Unavailable measurements appear as dashes.
+Start the Pi app on any page and run `Launch-PC-Telemetry.cmd` from the Windows
+companion repository. Click the LED Matrix icon in the Windows notification
+area and use **Previous** or **Next**. The controls cycle through Clock,
+Weather, and PC Telemetry and wrap around at either end.
 
-The protocol uses service UUID `d26e63c7-5dea-448c-8aba-3bfb56c6f450` and
-characteristic UUID `d26e63c7-5dea-448c-8aba-3bfb56c6f451`.
+The Pi advertises the service while its app runs and requests readings once per
+second while PC Telemetry is visible. After five seconds without a valid reply
+the panel shows `PC OFFLINE`. Unavailable measurements appear as dashes.
+
+The Bluetooth service UUID is `d26e63c7-5dea-448c-8aba-3bfb56c6f450`.
+Telemetry uses characteristic `d26e63c7-5dea-448c-8aba-3bfb56c6f451`.
+Page commands use `d26e63c7-5dea-448c-8aba-3bfb56c6f452`.
+Both characteristics require an encrypted connection for writes.
 
 | Packet | Little-endian struct format | Fields |
 | --- | --- | --- |
 | Pi request notification | `<BI` | Version 1, request ID |
 | PC reply with write response | `<BIBBBhII` | Version 1, matching request ID, CPU %, RAM %, GPU %, GPU temperature in tenths of a degree Celsius, VRAM used in MiB, VRAM total in MiB |
+| PC page command with write response | `<Bb` | Version 1, signed step (`-1` for previous, `1` for next) |
 
 Unavailable values use `255` for percentages, `-32768` for temperature, and
 `4294967295` for VRAM. Each request expires after five seconds.
