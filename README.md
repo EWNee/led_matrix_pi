@@ -29,14 +29,28 @@ fetches the upstream driver's current default branch.
 
 ## Hardware settings and launch
 
-The application configures one 64 × 64 panel at 40% brightness. Its current
-GPIO mapping default is `regular`. Confirm the adapter's pinout against the
-driver's mapping table before choosing a mapping for your board. The
-WatangTech adapter's mapping and the Pi model still need confirmation.
-[Driver wiring documentation](https://github.com/hzeller/rpi-rgb-led-matrix/blob/master/wiring.md)
+The project hardware is a Raspberry Pi 3 Model B Rev 1.2 and a WatangTech
+64 × 64 P3.0 HUB75 panel (ASIN B0FCYCBN3L). The panel listing specifies
+3 mm pitch, a 192 × 192 mm display, 1/32 scanning, and 5 V / 4 A power.
+The application configures one 64 × 64 panel at 40% brightness.
+[Panel listing](https://www.amazon.com/dp/B0FCYCBN3L)
 
-Once the hardware mapping is confirmed, launch with the matching value.
-These commands use `regular` as an example.
+The WatangTech adapter (ASIN B0FBKYYP15) is described by its seller as a
+Seengreat RGB Matrix Adapter Board. Seengreat's documented Raspberry Pi
+pinout matches the driver's `regular` mapping, including E on BCM 15,
+clock on BCM 17, latch on BCM 4, and output enable on BCM 18. This makes
+`regular` the expected mapping for this setup. The board's identity is
+inferred from its product description and still needs confirmation against
+the delivered board. The application already defaults to `regular`.
+[Adapter documentation](https://seengreat.com/wiki/75/rgb-matrix-adapter-board),
+[driver wiring documentation](https://github.com/hzeller/rpi-rgb-led-matrix/blob/master/wiring.md)
+
+Use the panel's input HUB75 connector for the adapter ribbon cable.
+Check the adapter's Pi-power selector against its instructions before
+connecting power. Seengreat documents a default-enabled Pi power feed.
+[Adapter connection instructions](https://seengreat.com/wiki/75/rgb-matrix-adapter-board)
+
+Launch with the expected mapping and your chosen page.
 
 ```bash
 sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular
