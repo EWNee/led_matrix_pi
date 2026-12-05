@@ -7,7 +7,7 @@ Display a clock, live College Park weather, or Windows PC telemetry on one
 | --- | --- |
 | `pi_matrix.py` | Drawing, page state, weather retrieval, Bluetooth receiver, and matrix output |
 | `telemetry_protocol.py` | Bluetooth service UUIDs and request/reply packet definitions |
-| `requirements.txt` | Python dependencies, including the matrix driver built from its upstream repository |
+| `requirements.txt` | Pinned upstream revision of the matrix driver |
 | `.gitignore` | Excludes local environments, caches, and environment secrets from Git |
 
 ## Install on the Pi
@@ -17,15 +17,34 @@ run the following commands inside its directory.
 
 ```bash
 sudo apt update
-sudo apt install git build-essential cmake ninja-build python3-dev python3-venv python3-gi python3-dbus bluez
-python3 -m venv --system-site-packages .venv
-.venv/bin/python -m pip install -r requirements.txt
+sudo apt install curl git build-essential ninja-build python3-dev python3-pil python3-gi python3-dbus bluez
 ```
 
-The environment uses system site packages to access GLib and D-Bus. The
-matrix driver builds on the Pi during installation. The dependency file
-fetches the upstream driver's current default branch.
-[Driver installation documentation](https://github.com/hzeller/rpi-rgb-led-matrix/tree/master/bindings/python)
+Install `uv` once on the Pi. If you already have `uv`, skip this block.
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+```bash
+uv venv --python /usr/bin/python3 --system-site-packages --allow-existing .venv
+uv pip sync --python .venv/bin/python requirements.txt
+```
+
+The virtual environment uses the Pi's prebuilt Pillow, GLib, and D-Bus packages.
+`python3-pil` supplies both Pillow and the matching `Imaging.h` header the
+driver needs. The driver builds from its pinned Git revision on the first
+install. Its build backend downloads a CMake wheel when required, so you can
+skip the APT `cmake` package. `uv` caches the built driver wheel for later
+installs on the same Pi while the revision and Python version match.
+[Driver build instructions](https://github.com/hzeller/rpi-rgb-led-matrix#python-support) · [uv cache documentation](https://docs.astral.sh/uv/concepts/cache/)
+
+Check the dependencies before launching the panel.
+
+```bash
+.venv/bin/python -c 'import dbus, PIL; from gi.repository import GLib; from rgbmatrix import RGBMatrix'
+```
 
 ## Hardware settings and launch
 
@@ -106,7 +125,11 @@ Stop the app with Ctrl+C, then run these commands in the repository directory.
 
 ```bash
 git pull --ff-only
-.venv/bin/python -m pip install -r requirements.txt
+uv pip sync --python .venv/bin/python requirements.txt
 ```
+
+If you originally set up the project with `pip`, run the installation steps
+above once after pulling the update. The sync removes the old virtual
+environment copy of Pillow so Python imports the OS copy.
 
 Restart the app with your page and GPIO mapping arguments.
