@@ -1,7 +1,13 @@
 # Raspberry Pi LED Matrix
 
 Display a clock, live College Park weather, or Windows PC telemetry on one
-64 × 64 HUB75 panel. This directory is the repository to clone onto the Pi.
+64 × 64 HUB75 panel. Clone this repository onto the Raspberry Pi.
+
+The [Windows companion repository](https://github.com/EWNee/led_matrix_simulator)
+contains the desktop simulator and Bluetooth telemetry sender. For Windows
+setup, see its README. Keep the `led_matrix_pi` and `led_matrix_simulator`
+checkouts side by side on the PC so the companion can use this repository's
+renderer and Bluetooth packet definitions.
 
 | File | Purpose |
 | --- | --- |
@@ -102,11 +108,11 @@ default-agent
 pairable on
 ```
 
-Run the Windows telemetry sender on the PC and select `PC Telemetry` on the
-Pi. The Pi advertises the service while its app runs and requests readings
-once per second while the telemetry page is visible. Replies require an
-encrypted connection. After five seconds without a valid reply the panel
-shows `PC OFFLINE`. Unavailable measurements appear as dashes.
+Run `Launch-PC-Telemetry.cmd` from the Windows companion repository and select
+`PC Telemetry` on the Pi. The Pi advertises the service while its app runs
+and requests readings once per second while the telemetry page is visible.
+Replies require an encrypted connection. After five seconds without a valid
+reply the panel shows `PC OFFLINE`. Unavailable measurements appear as dashes.
 
 The protocol uses service UUID `d26e63c7-5dea-448c-8aba-3bfb56c6f450` and
 characteristic UUID `d26e63c7-5dea-448c-8aba-3bfb56c6f451`.
