@@ -1,0 +1,2 @@
+Pillow>=11,<14
+rgbmatrix @ git+https://github.com/hzeller/rpi-rgb-led-matrix.git

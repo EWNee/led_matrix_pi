@@ -1,0 +1,540 @@
+"""Raspberry Pi application for a single 64 × 64 HUB75 panel."""
+
+import argparse
+from datetime import datetime
+import json
+from secrets import randbits
+import signal
+import sys
+from threading import Thread
+from time import monotonic
+from typing import NamedTuple
+from urllib.request import Request, urlopen
+
+from PIL import Image, ImageDraw
+
+from telemetry_protocol import (
+    PROTOCOL_VERSION, REQUEST, RESPONSE, SERVICE_UUID, TELEMETRY_TIMEOUT, TELEMETRY_UUID,
+)
+
+
+PIXELS = 64
+WEATHER_PAGE = "Weather"
+TELEMETRY_PAGE = "PC Telemetry"
+PAGES = ("Clock", WEATHER_PAGE, TELEMETRY_PAGE)
+NWS_POINT = "https://api.weather.gov/points/38.9872,-76.9404"
+NWS_OBSERVATION = "https://api.weather.gov/stations/KCGS/observations/latest"
+WEATHER_INTERVAL = 600
+WEATHER_RETRY = 60
+TELEMETRY_LABELS = ("CPU", "RAM", "GPU", "VRAM")
+SAMPLE_READINGS = ("22%", "48%", "35% 54°C", "4.2/12G")
+
+
+class WeatherReading(NamedTuple):
+    current: int | None
+    low: int | None
+    high: int | None
+    condition: str
+
+
+def nws_properties(url):
+    request = Request(url, headers={
+        "User-Agent": "LEDMatrixWeather/1.0 (College Park LED display)",
+        "Accept": "application/geo+json",
+    })
+    with urlopen(request, timeout=8) as response:
+        return json.load(response)["properties"]
+
+
+def fahrenheit(value, unit):
+    if value is None:
+        return None
+    if unit in ("C", "wmoUnit:degC"):
+        value = value * 9 / 5 + 32
+    return round(value)
+
+
+def fetch_weather():
+    point = nws_properties(NWS_POINT)
+    observation = nws_properties(NWS_OBSERVATION)
+    periods = nws_properties(point["forecast"])["periods"]
+    temperature = observation["temperature"]
+
+    def forecast_temperature(is_daytime):
+        period = next((period for period in periods if period["isDaytime"] == is_daytime), {})
+        return fahrenheit(period.get("temperature"), period.get("temperatureUnit"))
+
+    return WeatherReading(
+        current=fahrenheit(temperature["value"], temperature["unitCode"]),
+        low=forecast_temperature(False),
+        high=forecast_temperature(True),
+        condition=observation.get("textDescription") or "Condition unavailable",
+    )
+
+
+class WeatherSource:
+    def __init__(self):
+        self.display = (None, "LOADING")
+        self.worker = None
+        self.next_fetch = 0
+
+    def refresh_if_due(self):
+        if monotonic() >= self.next_fetch and (self.worker is None or not self.worker.is_alive()):
+            self.worker = Thread(target=self.fetch, daemon=True)
+            self.worker.start()
+
+    def fetch(self):
+        try:
+            reading = fetch_weather()
+        except (OSError, KeyError, ValueError, TypeError) as error:
+            self.display = (None, "NO DATA")
+            self.next_fetch = monotonic() + WEATHER_RETRY
+            print(f"NWS weather unavailable: {error}", file=sys.stderr)
+        else:
+            self.display = (reading, None)
+            self.next_fetch = monotonic() + WEATHER_INTERVAL
+
+
+class TelemetryReceiver:
+    """Track the current display session and match replies to requests."""
+
+    def __init__(self):
+        self.send = None
+        self.last_update = None
+        self.readings = None
+        self.pending = None
+        self.request_id = randbits(32)
+
+    def set_visible(self, visible):
+        self.last_update = monotonic() if visible else None
+        self.readings = None
+        self.pending = None
+
+    def request_readings(self):
+        if self.last_update is None or self.send is None:
+            return
+        now = monotonic()
+        if self.pending is not None and now - self.pending[1] < TELEMETRY_TIMEOUT:
+            return
+        self.request_id = (self.request_id + 1) % (1 << 32)
+        self.pending = (self.request_id, now)
+        self.send(REQUEST.pack(PROTOCOL_VERSION, self.request_id))
+
+    def receive(self, packet):
+        if len(packet) != RESPONSE.size:
+            raise ValueError("Incorrect telemetry packet size")
+        version, request_id, cpu, ram, gpu, temperature, used, total = RESPONSE.unpack(packet)
+        if version != PROTOCOL_VERSION:
+            raise ValueError("Unsupported telemetry packet version")
+        if any(value > 100 and value != 255 for value in (cpu, ram, gpu)):
+            raise ValueError("Invalid utilization percentage")
+
+        now = monotonic()
+        if self.pending is None:
+            return
+        expected_id, requested_at = self.pending
+        if request_id != expected_id or now - requested_at >= TELEMETRY_TIMEOUT:
+            return
+
+        cpu, ram, gpu = ("—" if value == 255 else f"{value}%" for value in (cpu, ram, gpu))
+        degrees = "—" if temperature == -32768 else f"{temperature / 10:.0f}°C"
+        vram = "—" if 0xFFFFFFFF in (used, total) else f"{used / 1024:.1f}/{total / 1024:.0f}G"
+        self.readings = (cpu, ram, f"{gpu} {degrees}", vram)
+        self.last_update = now
+        self.pending = None
+
+    def display_values(self):
+        if self.last_update is None or monotonic() - self.last_update >= TELEMETRY_TIMEOUT:
+            return None, "PC OFFLINE"
+        if self.readings is None:
+            return None, "WAITING FOR PC"
+        return self.readings, None
+
+
+# Tom Thumb glyphs by Brian Swetland and Robey Pointer, used under CC0.
+# https://okulo.org/2010/01/23/tiny-monospace-font.html
+# Each number is one row of dots, with the leftmost dot in the highest bit.
+GLYPHS = {
+    "A": (2, 5, 7, 5, 5),
+    "B": (6, 5, 6, 5, 6),
+    "C": (3, 4, 4, 4, 3),
+    "D": (6, 5, 5, 5, 6),
+    "E": (7, 4, 7, 4, 7),
+    "F": (7, 4, 7, 4, 4),
+    "G": (3, 4, 7, 5, 3),
+    "H": (5, 5, 7, 5, 5),
+    "I": (7, 2, 2, 2, 7),
+    "J": (1, 1, 1, 5, 2),
+    "K": (5, 5, 6, 5, 5),
+    "L": (4, 4, 4, 4, 7),
+    "M": (5, 7, 7, 5, 5),
+    "N": (5, 7, 7, 7, 5),
+    "O": (2, 5, 5, 5, 2),
+    "P": (6, 5, 6, 4, 4),
+    "Q": (2, 5, 5, 7, 3),
+    "R": (6, 5, 7, 6, 5),
+    "S": (3, 4, 2, 1, 6),
+    "T": (7, 2, 2, 2, 2),
+    "U": (5, 5, 5, 5, 3),
+    "V": (5, 5, 5, 2, 2),
+    "W": (5, 5, 7, 7, 5),
+    "X": (5, 5, 2, 5, 5),
+    "Y": (5, 5, 2, 2, 2),
+    "Z": (7, 1, 2, 4, 7),
+    "0": (3, 5, 5, 5, 6),
+    "1": (1, 3, 1, 1, 1),
+    "2": (6, 1, 2, 4, 7),
+    "3": (6, 1, 2, 1, 6),
+    "4": (5, 5, 7, 1, 1),
+    "5": (7, 4, 6, 1, 6),
+    "6": (3, 4, 7, 5, 7),
+    "7": (7, 1, 2, 4, 4),
+    "8": (7, 5, 7, 5, 7),
+    "9": (7, 5, 7, 1, 6),
+    " ": (0, 0, 0, 0, 0),
+    "%": (4, 1, 2, 4, 1),
+    "'": (1, 1, 0, 0, 0),
+    "(": (1, 2, 2, 2, 1),
+    ")": (2, 1, 1, 1, 2),
+    "+": (0, 2, 7, 2, 0),
+    ",": (0, 0, 0, 1, 2),
+    "-": (0, 0, 7, 0, 0),
+    ".": (0, 0, 0, 0, 1),
+    "/": (1, 1, 2, 4, 4),
+    ":": (0, 1, 0, 1, 0),
+    "?": (7, 1, 2, 0, 2),
+    "°": (2, 5, 2, 0, 0),
+    "—": (0, 0, 7, 0, 0),
+    "…": (0, 0, 0, 0, 21),
+}
+
+
+def bitmap_glyphs(text):
+    for char in text.upper():
+        rows = GLYPHS.get(char, GLYPHS["?"])
+        yield rows, max(rows).bit_length() or 2
+
+
+def bitmap_width(text):
+    return max(0, sum(width + 1 for _, width in bitmap_glyphs(text)) - 1)
+
+
+def draw_bitmap_text(draw, text, x, y, scale, color):
+    for rows, width in bitmap_glyphs(text):
+        for row, bits in enumerate(rows):
+            top = y + row * scale
+            for column in range(width):
+                if bits & (1 << (width - column - 1)):
+                    left = x + column * scale
+                    draw.rectangle((left, top, left + scale - 1, top + scale - 1), fill=color)
+        x += (width + 1) * scale
+
+
+def condition_lines(condition):
+    width = PIXELS - 4
+    lines = []
+    line = ""
+    for word in condition.upper().split():
+        candidate = f"{line} {word}" if line else word
+        if line and bitmap_width(candidate) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    lines.append(line)
+
+    for index, line in enumerate(lines[:2]):
+        if bitmap_width(line) > width or (index == 1 and len(lines) > 2):
+            while bitmap_width(line.rstrip() + "…") > width:
+                line = line[:-1]
+            line = line.rstrip() + "…"
+        yield line
+
+
+def render_page(page, now, readings=SAMPLE_READINGS, status=None, *, weather=None):
+    frame = Image.new("RGB", (PIXELS, PIXELS), (0, 0, 0))
+    draw = ImageDraw.Draw(frame)
+    white = "#edfafb"
+    dim = "#90aab6"
+    accent = "#55e1c2"
+    yellow = "#ffca65"
+
+    def center(text, y, scale, color):
+        x = (PIXELS - bitmap_width(text) * scale) // 2
+        draw_bitmap_text(draw, text, x, y, scale, color)
+
+    title = "PC STATS" if page == TELEMETRY_PAGE else page.upper()
+    center(title, 3, 2, accent)
+    draw.line((4, 15, 59, 15), fill="#28404b")
+
+    if page == "Clock":
+        time = now.strftime("%I:%M").lstrip("0")
+        center(time, 22, 3, white)
+        center(now.strftime("%p"), 41, 2, yellow)
+        center(f"{now:%a %b} {now.day}", 55, 1, dim)
+    elif page == WEATHER_PAGE:
+        if weather is None:
+            center(status or "LOADING", 31, 2, yellow)
+        else:
+            current, low, high = (
+                "—" if value is None else str(value)
+                for value in (weather.current, weather.low, weather.high)
+            )
+            temperature = f"{current}°F"
+            scale = min(4, (PIXELS - 4) // bitmap_width(temperature))
+            center(temperature, 20 + (4 - scale) * 5 // 2, scale, white)
+            center(f"L {low}°   H {high}°", 43, 1, white)
+            lines = list(condition_lines(weather.condition))
+            if len(lines) == 1 and bitmap_width(lines[0]) <= 30:
+                center(lines[0], 52, 2, yellow)
+            else:
+                for index, line in enumerate(lines):
+                    center(line, 52 + 7 * index, 1, yellow)
+    elif status:
+        center(status, 32, 1, yellow)
+    else:
+        for index, (label, value) in enumerate(zip(TELEMETRY_LABELS, readings)):
+            y = 21 + 11 * index
+            draw_bitmap_text(draw, label, 4, y, 1, dim)
+            draw_bitmap_text(draw, value, 60 - bitmap_width(value), y, 1, white)
+
+    return frame
+
+
+class MatrixApp:
+    """Run the display app with a frame sink and a millisecond scheduler."""
+
+    def __init__(self, show_frame, schedule, cancel, page="Clock", telemetry=None):
+        self.show_frame = show_frame
+        self.schedule = schedule
+        self.cancel = cancel
+        self.page_index = PAGES.index(page)
+        self.telemetry = telemetry
+        self.weather = WeatherSource()
+        self.refresh_timer = None
+        if telemetry is not None:
+            telemetry.set_visible(page == TELEMETRY_PAGE)
+
+    def refresh(self):
+        now = datetime.now()
+        page = PAGES[self.page_index]
+        if page == WEATHER_PAGE:
+            self.weather.refresh_if_due()
+        self.draw_page(now)
+        delay_ms = 60_000 - now.second * 1000 - now.microsecond // 1000
+        if page == WEATHER_PAGE:
+            delay_ms = 1000
+        elif self.telemetry is not None and page == TELEMETRY_PAGE:
+            self.telemetry.request_readings()
+            delay_ms = 1000
+        self.refresh_timer = self.schedule(delay_ms, self.refresh)
+
+    def change_page(self, step):
+        page_index = (self.page_index + step) % len(PAGES)
+        if page_index == self.page_index:
+            return
+        self.page_index = page_index
+        if self.telemetry is not None:
+            self.telemetry.set_visible(PAGES[page_index] == TELEMETRY_PAGE)
+        if self.refresh_timer is not None:
+            self.cancel(self.refresh_timer)
+        self.refresh()
+
+    def draw_page(self, now):
+        page = PAGES[self.page_index]
+        caption = f"{self.page_index + 1}/{len(PAGES)}  {page}"
+        readings, status = SAMPLE_READINGS, None
+        weather = None
+        if page == WEATHER_PAGE:
+            weather, status = self.weather.display
+            caption += "  ·  College Park, MD (NWS)"
+        elif page == TELEMETRY_PAGE:
+            if self.telemetry is None:
+                caption += "  ·  Sample data"
+            else:
+                readings, status = self.telemetry.display_values()
+        self.show_frame(render_page(page, now, readings, status, weather=weather), caption)
+
+
+def start_bluetooth(telemetry):
+    """Export the telemetry service on a powered BlueZ adapter."""
+    import dbus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+
+    properties = "org.freedesktop.DBus.Properties"
+    object_manager = "org.freedesktop.DBus.ObjectManager"
+    gatt_manager = "org.bluez.GattManager1"
+    advertising_manager = "org.bluez.LEAdvertisingManager1"
+    service_interface = "org.bluez.GattService1"
+    characteristic_interface = "org.bluez.GattCharacteristic1"
+    advertisement_interface = "org.bluez.LEAdvertisement1"
+    app_path = "/org/ledmatrix/telemetry"
+    service_path = f"{app_path}/service"
+    characteristic_path = f"{service_path}/data"
+    advertisement_path = "/org/ledmatrix/advertisement"
+
+    class ExportedObject(dbus.service.Object):
+        def __init__(self, path, interface, values):
+            super().__init__(bus, path)
+            self.interface = interface
+            self.values = values
+
+        @dbus.service.method(properties, in_signature="s", out_signature="a{sv}")
+        def GetAll(self, interface):
+            return self.values if interface == self.interface else {}
+
+    class Application(dbus.service.Object):
+        @dbus.service.method(object_manager, out_signature="a{oa{sa{sv}}}")
+        def GetManagedObjects(self):
+            return {
+                service_path: {service.interface: service.values},
+                characteristic_path: {characteristic.interface: characteristic.values},
+            }
+
+    class NotPermitted(dbus.DBusException):
+        _dbus_error_name = "org.bluez.Error.NotPermitted"
+
+    class InvalidLength(dbus.DBusException):
+        _dbus_error_name = "org.bluez.Error.InvalidValueLength"
+
+    class InvalidPacket(dbus.DBusException):
+        _dbus_error_name = "org.bluez.Error.Failed"
+
+    class Characteristic(ExportedObject):
+        @dbus.service.signal(properties, signature="sa{sv}as")
+        def PropertiesChanged(self, interface, changed, invalidated):
+            pass
+
+        def send_request(self, packet):
+            self.PropertiesChanged(self.interface, {"Value": dbus.ByteArray(packet)}, [])
+
+        @dbus.service.method(characteristic_interface, sender_keyword="sender")
+        def StartNotify(self, sender):
+            if sender != bluez:
+                raise NotPermitted()
+            telemetry.send = self.send_request
+
+        @dbus.service.method(characteristic_interface, sender_keyword="sender")
+        def StopNotify(self, sender):
+            if sender != bluez:
+                raise NotPermitted()
+            telemetry.send = None
+            telemetry.pending = None
+
+        @dbus.service.method(
+            characteristic_interface, in_signature="aya{sv}", byte_arrays=True,
+            sender_keyword="sender",
+        )
+        def WriteValue(self, value, options, sender):
+            if sender != bluez or options.get("offset", 0) or options.get("prepare-authorize"):
+                raise NotPermitted()
+            if len(value) != RESPONSE.size:
+                raise InvalidLength()
+            try:
+                telemetry.receive(value)
+            except ValueError as error:
+                raise InvalidPacket(str(error)) from error
+
+    class Advertisement(ExportedObject):
+        @dbus.service.method(advertisement_interface)
+        def Release(self):
+            pass
+
+    def registration_failed(error):
+        print(f"Bluetooth telemetry unavailable: {error}", file=sys.stderr)
+
+    def advertise():
+        advertising.RegisterAdvertisement(
+            advertisement_path, {}, reply_handler=lambda: None,
+            error_handler=registration_failed,
+        )
+
+    bus = None
+    try:
+        bus = dbus.SystemBus(private=True, mainloop=DBusGMainLoop())
+        bluez = bus.get_name_owner("org.bluez")
+        objects = dbus.Interface(bus.get_object(bluez, "/"), object_manager).GetManagedObjects()
+        adapter_path = next((
+            path for path, interfaces in objects.items()
+            if gatt_manager in interfaces and advertising_manager in interfaces
+            and interfaces.get("org.bluez.Adapter1", {}).get("Powered")
+        ), None)
+        if adapter_path is None:
+            raise RuntimeError("No powered Bluetooth LE adapter with peripheral support")
+
+        adapter = bus.get_object(bluez, adapter_path)
+        advertising = dbus.Interface(adapter, advertising_manager)
+        service = ExportedObject(service_path, service_interface, {
+            "UUID": SERVICE_UUID, "Primary": dbus.Boolean(True),
+        })
+        characteristic = Characteristic(characteristic_path, characteristic_interface, {
+            "UUID": TELEMETRY_UUID,
+            "Service": dbus.ObjectPath(service_path),
+            "Flags": dbus.Array(["notify", "encrypt-notify", "encrypt-write"], signature="s"),
+        })
+        Application(bus, app_path)
+        Advertisement(advertisement_path, advertisement_interface, {
+            "Type": "peripheral",
+            "ServiceUUIDs": dbus.Array([SERVICE_UUID], signature="s"),
+        })
+        dbus.Interface(adapter, gatt_manager).RegisterApplication(
+            app_path, {}, reply_handler=advertise, error_handler=registration_failed,
+        )
+    except (dbus.DBusException, RuntimeError) as error:
+        if bus is not None:
+            bus.close()
+        raise RuntimeError(str(error)) from error
+    return bus
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--page", choices=PAGES, default="Clock")
+    parser.add_argument(
+        "--led-gpio-mapping", default="regular", help="GPIO mapping for your matrix adapter"
+    )
+    args = parser.parse_args()
+
+    from gi.repository import GLib
+    from rgbmatrix import RGBMatrix, RGBMatrixOptions
+
+    options = RGBMatrixOptions()
+    options.rows = PIXELS
+    options.cols = PIXELS
+    options.chain_length = 1
+    options.parallel = 1
+    options.hardware_mapping = args.led_gpio_mapping
+    options.brightness = 40
+    matrix = RGBMatrix(options=options)
+    loop = GLib.MainLoop()
+    telemetry = TelemetryReceiver()
+    bus = None
+
+    def show_frame(frame, _caption):
+        matrix.SetImage(frame)
+
+    def schedule(delay_ms, callback):
+        return GLib.timeout_add(delay_ms, callback)
+
+    app = MatrixApp(show_frame, schedule, GLib.source_remove, args.page, telemetry)
+
+    try:
+        try:
+            bus = start_bluetooth(telemetry)
+        except (ImportError, RuntimeError) as error:
+            print(f"Bluetooth telemetry unavailable: {error}", file=sys.stderr)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+        app.refresh()
+        loop.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if bus is not None:
+            bus.close()
+        matrix.Clear()
+
+
+if __name__ == "__main__":
+    main()
