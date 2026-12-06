@@ -37,6 +37,7 @@ class WeatherReading(NamedTuple):
     low: int | None
     high: int | None
     condition: str
+    is_forecast: bool = False
 
 
 def nws_properties(url):
@@ -56,21 +57,48 @@ def fahrenheit(value, unit):
     return round(value)
 
 
+def fetch_conditions(hourly_url):
+    current, condition = None, ""
+    try:
+        observation = nws_properties(NWS_OBSERVATION)
+        temperature = observation.get("temperature") or {}
+        current = fahrenheit(temperature.get("value"), temperature.get("unitCode"))
+        condition = (observation.get("textDescription") or "").strip()
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        print(f"NWS station observation unavailable: {error}", file=sys.stderr)
+
+    if current is not None and condition:
+        return current, condition, False
+
+    try:
+        hourly = nws_properties(hourly_url)["periods"]
+        if hourly:
+            period = hourly[0]
+            temperature = fahrenheit(period.get("temperature"), period.get("temperatureUnit"))
+            forecast = (period.get("shortForecast") or "").strip()
+            if temperature is not None and forecast:
+                return temperature, forecast, True
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        print(f"NWS hourly forecast unavailable: {error}", file=sys.stderr)
+
+    return current, condition or "No conditions", False
+
+
 def fetch_weather():
     point = nws_properties(NWS_POINT)
-    observation = nws_properties(NWS_OBSERVATION)
     periods = nws_properties(point["forecast"])["periods"]
-    temperature = observation["temperature"]
+    current, condition, is_forecast = fetch_conditions(point["forecastHourly"])
 
     def forecast_temperature(is_daytime):
         period = next((period for period in periods if period["isDaytime"] == is_daytime), {})
         return fahrenheit(period.get("temperature"), period.get("temperatureUnit"))
 
     return WeatherReading(
-        current=fahrenheit(temperature["value"], temperature["unitCode"]),
+        current=current,
         low=forecast_temperature(False),
         high=forecast_temperature(True),
-        condition=observation.get("textDescription") or "Condition unavailable",
+        condition=condition,
+        is_forecast=is_forecast,
     )
 
 
@@ -221,36 +249,27 @@ def bitmap_width(text):
     return max(0, sum(width + 1 for _, width in bitmap_glyphs(text)) - 1)
 
 
-def draw_bitmap_text(draw, text, x, y, scale, color):
+def draw_bitmap_text(draw, text, x, y, scale, color, *, row_scale=None):
+    if row_scale is None:
+        row_scale = scale
     for rows, width in bitmap_glyphs(text):
         for row, bits in enumerate(rows):
-            top = y + row * scale
+            top = y + row * row_scale
             for column in range(width):
                 if bits & (1 << (width - column - 1)):
                     left = x + column * scale
-                    draw.rectangle((left, top, left + scale - 1, top + scale - 1), fill=color)
+                    draw.rectangle((left, top, left + scale - 1, top + row_scale - 1), fill=color)
         x += (width + 1) * scale
 
 
-def condition_lines(condition):
+def fit_condition(condition):
     width = PIXELS - 4
-    lines = []
-    line = ""
-    for word in condition.upper().split():
-        candidate = f"{line} {word}" if line else word
-        if line and bitmap_width(candidate) > width:
-            lines.append(line)
-            line = word
-        else:
-            line = candidate
-    lines.append(line)
-
-    for index, line in enumerate(lines[:2]):
-        if bitmap_width(line) > width or (index == 1 and len(lines) > 2):
-            while bitmap_width(line.rstrip() + "…") > width:
-                line = line[:-1]
-            line = line.rstrip() + "…"
-        yield line
+    text = " ".join(condition.split())
+    if bitmap_width(text) <= width:
+        return text
+    while bitmap_width(text.rstrip() + "…") > width:
+        text = text[:-1]
+    return text.rstrip() + "…"
 
 
 def render_page(page, now, readings=SAMPLE_READINGS, status=None, *, weather=None):
@@ -261,29 +280,29 @@ def render_page(page, now, readings=SAMPLE_READINGS, status=None, *, weather=Non
     accent = "#55e1c2"
     yellow = "#ffca65"
 
-    def center(text, y, scale, color):
+    def center(text, y, scale, color, *, row_scale=None):
         x = (PIXELS - bitmap_width(text) * scale) // 2
-        draw_bitmap_text(draw, text, x, y, scale, color)
+        draw_bitmap_text(draw, text, x, y, scale, color, row_scale=row_scale)
 
     if PAGE_ALIASES.get(page, page) == CLOCK_WEATHER_PAGE:
         time = now.strftime("%I:%M").lstrip("0")
-        center(time, 2, 3, white)
-        center(f"{now:%p}  {now:%a %b} {now.day}", 19, 1, dim)
-        draw.line((4, 26, 59, 26), fill="#28404b")
+        center(time, 5, 3, white, row_scale=4)
+        center(f"{now:%p}  {now:%a %b} {now.day}", 29, 1, white)
+        draw.line((4, 38, 59, 38), fill="#28404b")
 
         if weather is None:
-            center(status or "LOADING", 40, 2, yellow)
+            center(status or "LOADING", 49, 1, dim)
         else:
             current, low, high = (
                 "—" if value is None else str(value)
                 for value in (weather.current, weather.low, weather.high)
             )
             temperature = f"{current}°F"
-            scale = min(3, (PIXELS - 4) // bitmap_width(temperature))
-            center(temperature, 29 + (3 - scale) * 5 // 2, scale, accent)
-            center(f"L {low}°   H {high}°", 45, 1, white)
-            for index, line in enumerate(condition_lines(weather.condition)):
-                center(line, 52 + 6 * index, 1, yellow)
+            if weather.is_forecast:
+                temperature = f"FCST {temperature}"
+            center(temperature, 42, 1, dim)
+            center(f"L {low}°   H {high}°", 49, 1, dim)
+            center(fit_condition(weather.condition), 56, 1, dim)
     else:
         center("PC STATS", 3, 2, accent)
         draw.line((4, 15, 59, 15), fill="#28404b")

@@ -91,11 +91,13 @@ Bluetooth connection require hardware testing.
 
 ## Weather
 
-The Clock & Weather page fetches College Park Airport's current temperature and
-condition from the National Weather Service. It displays the next available
-overnight low and daytime high. Temperatures are in Fahrenheit. Requests run
-every ten minutes while the page is visible. Failed requests show `NO DATA`
-and retry after one minute.
+The Clock & Weather page uses the National Weather Service for College Park
+Airport observations and the next available overnight low and daytime high. If
+the airport report is unavailable or missing its temperature or condition, the
+page uses the first hourly forecast for College Park when available and marks
+the temperature `FCST`. Temperatures are in Fahrenheit. Requests run every ten
+minutes while the page is visible. If the page cannot load weather, it shows
+`NO DATA` and retries after one minute.
 [NWS API documentation](https://www.weather.gov/documentation/services-web-api)
 
 ## Bluetooth page controls and telemetry
