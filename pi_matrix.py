@@ -15,7 +15,10 @@ from urllib.request import Request, urlopen
 
 from PIL import Image, ImageDraw
 
-from phone_notifications import AlertReceiver, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE, NOTIFICATION_UUID
+from phone_notifications import (
+    AlertReceiver, ICON_SIZE, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE, NOTIFICATION_UUID,
+    STYLED_NOTIFICATION_UUID, STYLED_VERSION,
+)
 from telemetry_protocol import (
     PAGE_COMMAND, PAGE_CONTROL_UUID, PROTOCOL_VERSION, REQUEST, RESPONSE,
     SERVICE_UUID, TELEMETRY_TIMEOUT, TELEMETRY_UUID,
@@ -282,11 +285,19 @@ def render_alert(alert):
     app, preview = (
         "".join(char for char in unicodedata.normalize("NFKD", text)
                 if not unicodedata.combining(char))
-        for text in alert
+        for text in (alert.app, alert.preview)
     )
-    title = fit_condition(app, width)
-    draw_bitmap_text(draw, title, 4, 7, 1, "#55e1c2", row_scale=2)
-    draw.line((4, 21, 59, 21), fill="#28404b")
+    title_x = 4
+    if alert.icon:
+        for index, pixel in enumerate(alert.icon):
+            if pixel:
+                color = ((pixel >> 5) * 255 // 7, ((pixel >> 2) & 7) * 255 // 7, (pixel & 3) * 255 // 3)
+                draw.point((4 + index % ICON_SIZE, 6 + index // ICON_SIZE), fill=color)
+        title_x += ICON_SIZE + 3
+    title = fit_condition(app, PIXELS - 4 - title_x)
+    draw_bitmap_text(draw, title, title_x, 7, 1, alert.accent, row_scale=2)
+    divider = tuple((channel + 32) // 3 for channel in alert.accent)
+    draw.line((4, 21, 59, 21), fill=divider)
 
     remaining = preview or "New alert"
     for y in (27, 35, 43, 51):
@@ -451,8 +462,8 @@ def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
     characteristic_path = f"{service_path}/data"
     page_control_path = f"{service_path}/page"
     phone_alert_path = f"{service_path}/phone"
+    styled_alert_path = f"{service_path}/styled_alert"
     advertisement_path = "/org/ledmatrix/advertisement"
-    alert_receiver = AlertReceiver()
 
     class ExportedObject(dbus.service.Object):
         def __init__(self, path, interface, values):
@@ -472,6 +483,7 @@ def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
                 characteristic_path: {characteristic.interface: characteristic.values},
                 page_control_path: {page_control.interface: page_control.values},
                 phone_alert_path: {phone_alert.interface: phone_alert.values},
+                styled_alert_path: {styled_alert.interface: styled_alert.values},
             }
 
     class NotPermitted(dbus.DBusException):
@@ -512,11 +524,15 @@ def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
             self.receive(value)
 
     class AlertCharacteristic(WriteCharacteristic):
+        def __init__(self, path, uuid, receiver):
+            super().__init__(path, uuid, ["encrypt-write"], MIN_CHUNK_SIZE, show_alert, max_size=MAX_CHUNK_SIZE)
+            self.receiver = receiver
+
         def receive_packet(self, value, options):
             peer = options.get("device")
             if not peer:
                 raise NotPermitted()
-            alert = alert_receiver.receive(peer, bytes(value))
+            alert = self.receiver.receive(peer, bytes(value))
             if alert is not None:
                 self.receive(alert)
 
@@ -587,10 +603,8 @@ def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
             page_control_path, PAGE_CONTROL_UUID, ["encrypt-write"],
             PAGE_COMMAND.size, receive_page_command,
         )
-        phone_alert = AlertCharacteristic(
-            phone_alert_path, NOTIFICATION_UUID, ["encrypt-write"],
-            MIN_CHUNK_SIZE, show_alert, max_size=MAX_CHUNK_SIZE,
-        )
+        phone_alert = AlertCharacteristic(phone_alert_path, NOTIFICATION_UUID, AlertReceiver())
+        styled_alert = AlertCharacteristic(styled_alert_path, STYLED_NOTIFICATION_UUID, AlertReceiver(STYLED_VERSION))
         Application(bus, app_path)
         Advertisement(advertisement_path, advertisement_interface, {
             "Type": "peripheral",

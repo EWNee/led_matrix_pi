@@ -147,10 +147,11 @@ matrix** on the phone, pick the Pi, and follow the pairing prompts on the phone
 and in the Pi terminal. Use **Send test alert** to confirm reception.
 Then enable notification access on the phone and select the apps to forward.
 
-The panel shows the app name and any available preview for four seconds, then
-returns to the selected page. PC telemetry requests pause while the alert is
-visible. The display keeps up to three pending alerts and drops the oldest
-pending alert when the queue fills.
+The panel shows the app name, its icon, and any available preview for four
+seconds, then returns to the selected page. Android can set a header color
+for each app or override it when a sender name or phrase matches. PC telemetry
+requests pause while the alert is visible. The display keeps up to three
+pending alerts and drops the oldest pending alert when the queue fills.
 
 Phone alerts use encrypted writes with response to characteristic
 `d26e63c7-5dea-448c-8aba-3bfb56c6f453` on the existing Bluetooth service.
@@ -160,6 +161,14 @@ flag in the high bit. Concatenated chunk payloads contain the app name's byte
 length, the UTF-8 app name (1–32 bytes), and the UTF-8 preview (0–72 bytes).
 Incomplete transfers expire after ten seconds. The app can handle a connected
 phone and PC when the Pi's Bluetooth stack accepts both links.
+
+Styled alerts use the encrypted characteristic
+`d26e63c7-5dea-448c-8aba-3bfb56c6f454` and version `2` in the same chunk
+format. The payload is the app name length, icon length (`0` or `144`), three
+RGB accent bytes, the UTF-8 app name, the UTF-8 preview, and the icon bytes.
+The icon is a row-major 12 × 12 RGB332 bitmap with zero for transparency.
+The original characteristic still handles alerts from older versions of the
+Android app.
 
 ## Update
 
