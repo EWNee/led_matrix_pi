@@ -20,9 +20,10 @@ from telemetry_protocol import (
 
 
 PIXELS = 64
-WEATHER_PAGE = "Weather"
+CLOCK_WEATHER_PAGE = "Clock & Weather"
 TELEMETRY_PAGE = "PC Telemetry"
-PAGES = ("Clock", WEATHER_PAGE, TELEMETRY_PAGE)
+PAGES = (CLOCK_WEATHER_PAGE, TELEMETRY_PAGE)
+PAGE_ALIASES = {"Clock": CLOCK_WEATHER_PAGE, "Weather": CLOCK_WEATHER_PAGE}
 NWS_POINT = "https://api.weather.gov/points/38.9872,-76.9404"
 NWS_OBSERVATION = "https://api.weather.gov/stations/KCGS/observations/latest"
 WEATHER_INTERVAL = 600
@@ -264,40 +265,35 @@ def render_page(page, now, readings=SAMPLE_READINGS, status=None, *, weather=Non
         x = (PIXELS - bitmap_width(text) * scale) // 2
         draw_bitmap_text(draw, text, x, y, scale, color)
 
-    title = "PC STATS" if page == TELEMETRY_PAGE else page.upper()
-    center(title, 3, 2, accent)
-    draw.line((4, 15, 59, 15), fill="#28404b")
-
-    if page == "Clock":
+    if PAGE_ALIASES.get(page, page) == CLOCK_WEATHER_PAGE:
         time = now.strftime("%I:%M").lstrip("0")
-        center(time, 22, 3, white)
-        center(now.strftime("%p"), 41, 2, yellow)
-        center(f"{now:%a %b} {now.day}", 55, 1, dim)
-    elif page == WEATHER_PAGE:
+        center(time, 2, 3, white)
+        center(f"{now:%p}  {now:%a %b} {now.day}", 19, 1, dim)
+        draw.line((4, 26, 59, 26), fill="#28404b")
+
         if weather is None:
-            center(status or "LOADING", 31, 2, yellow)
+            center(status or "LOADING", 40, 2, yellow)
         else:
             current, low, high = (
                 "—" if value is None else str(value)
                 for value in (weather.current, weather.low, weather.high)
             )
             temperature = f"{current}°F"
-            scale = min(4, (PIXELS - 4) // bitmap_width(temperature))
-            center(temperature, 20 + (4 - scale) * 5 // 2, scale, white)
-            center(f"L {low}°   H {high}°", 43, 1, white)
-            lines = list(condition_lines(weather.condition))
-            if len(lines) == 1 and bitmap_width(lines[0]) <= 30:
-                center(lines[0], 52, 2, yellow)
-            else:
-                for index, line in enumerate(lines):
-                    center(line, 52 + 7 * index, 1, yellow)
-    elif status:
-        center(status, 32, 1, yellow)
+            scale = min(3, (PIXELS - 4) // bitmap_width(temperature))
+            center(temperature, 29 + (3 - scale) * 5 // 2, scale, accent)
+            center(f"L {low}°   H {high}°", 45, 1, white)
+            for index, line in enumerate(condition_lines(weather.condition)):
+                center(line, 52 + 6 * index, 1, yellow)
     else:
-        for index, (label, value) in enumerate(zip(TELEMETRY_LABELS, readings)):
-            y = 21 + 11 * index
-            draw_bitmap_text(draw, label, 4, y, 1, dim)
-            draw_bitmap_text(draw, value, 60 - bitmap_width(value), y, 1, white)
+        center("PC STATS", 3, 2, accent)
+        draw.line((4, 15, 59, 15), fill="#28404b")
+        if status:
+            center(status, 32, 1, yellow)
+        else:
+            for index, (label, value) in enumerate(zip(TELEMETRY_LABELS, readings)):
+                y = 21 + 11 * index
+                draw_bitmap_text(draw, label, 4, y, 1, dim)
+                draw_bitmap_text(draw, value, 60 - bitmap_width(value), y, 1, white)
 
     return frame
 
@@ -305,11 +301,11 @@ def render_page(page, now, readings=SAMPLE_READINGS, status=None, *, weather=Non
 class MatrixApp:
     """Run the display app with a frame sink and a millisecond scheduler."""
 
-    def __init__(self, show_frame, schedule, cancel, page="Clock", telemetry=None):
+    def __init__(self, show_frame, schedule, cancel, page=CLOCK_WEATHER_PAGE, telemetry=None):
         self.show_frame = show_frame
         self.schedule = schedule
         self.cancel = cancel
-        self.page_index = PAGES.index(page)
+        self.page_index = PAGES.index(PAGE_ALIASES.get(page, page))
         self.telemetry = telemetry
         self.weather = WeatherSource()
         self.refresh_timer = None
@@ -319,11 +315,11 @@ class MatrixApp:
     def refresh(self):
         now = datetime.now()
         page = PAGES[self.page_index]
-        if page == WEATHER_PAGE:
+        if page == CLOCK_WEATHER_PAGE:
             self.weather.refresh_if_due()
         self.draw_page(now)
         delay_ms = 60_000 - now.second * 1000 - now.microsecond // 1000
-        if page == WEATHER_PAGE:
+        if page == CLOCK_WEATHER_PAGE:
             delay_ms = 1000
         elif self.telemetry is not None and page == TELEMETRY_PAGE:
             self.telemetry.request_readings()
@@ -346,7 +342,7 @@ class MatrixApp:
         caption = f"{self.page_index + 1}/{len(PAGES)}  {page}"
         readings, status = SAMPLE_READINGS, None
         weather = None
-        if page == WEATHER_PAGE:
+        if page == CLOCK_WEATHER_PAGE:
             weather, status = self.weather.display
             caption += "  ·  College Park, MD (NWS)"
         elif page == TELEMETRY_PAGE:
@@ -512,7 +508,7 @@ def start_bluetooth(telemetry, change_page):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--page", choices=PAGES, default="Clock")
+    parser.add_argument("--page", choices=(*PAGES, *PAGE_ALIASES), default=CLOCK_WEATHER_PAGE)
     parser.add_argument(
         "--led-gpio-mapping", default="regular", help="GPIO mapping for your matrix adapter"
     )

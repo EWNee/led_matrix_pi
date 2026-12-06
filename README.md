@@ -1,7 +1,7 @@
 # Raspberry Pi LED Matrix
 
-Display a clock, live College Park weather, or Windows PC telemetry on one
-64 × 64 HUB75 panel. Clone this repository onto the Raspberry Pi.
+Display the clock and live College Park weather together, or switch to Windows
+PC telemetry on one 64 × 64 HUB75 panel. Clone this repository onto the Raspberry Pi.
 
 The [Windows companion repository](https://github.com/EWNee/led_matrix_simulator)
 contains the desktop simulator and Bluetooth telemetry sender. For Windows
@@ -79,18 +79,19 @@ Launch with the expected mapping and your chosen page.
 
 ```bash
 sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular
-sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page Weather
+sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "Clock & Weather"
 sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "PC Telemetry"
 ```
 
-Choose the starting page at launch. Use the Windows companion to switch
-pages over Bluetooth. Physical joystick input is still to be implemented.
+The app opens on Clock & Weather by default. The previous `--page Clock` and
+`--page Weather` arguments also open the combined page. Use the Windows
+companion to switch pages over Bluetooth. Physical joystick input is still to be implemented.
 Press Ctrl+C to clear the panel and exit. Physical panel output and the
 Bluetooth connection require hardware testing.
 
 ## Weather
 
-The Weather page fetches College Park Airport's current temperature and
+The Clock & Weather page fetches College Park Airport's current temperature and
 condition from the National Weather Service. It displays the next available
 overnight low and daytime high. Temperatures are in Fahrenheit. Requests run
 every ten minutes while the page is visible. Failed requests show `NO DATA`
@@ -111,8 +112,8 @@ pairable on
 
 Start the Pi app on any page and run `Launch-PC-Telemetry.cmd` from the Windows
 companion repository. Click the LED Matrix icon in the Windows notification
-area and use **Previous** or **Next**. The controls cycle through Clock,
-Weather, and PC Telemetry and wrap around at either end.
+area and use **Previous** or **Next**. The controls switch between Clock & Weather
+and PC Telemetry.
 
 The Pi advertises the service while its app runs and requests readings once per
 second while PC Telemetry is visible. After five seconds without a valid reply
