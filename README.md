@@ -13,6 +13,8 @@ renderer and Bluetooth packet definitions.
 | --- | --- |
 | `pi_matrix.py` | Drawing, page state, weather retrieval, Bluetooth receiver, and matrix output |
 | `telemetry_protocol.py` | Bluetooth service UUIDs and request/reply packet definitions |
+| `phone_notifications.py` | Bluetooth phone alert format and validation |
+| `pairing_agent.py` | First-time Bluetooth pairing prompts in the Pi terminal |
 | `requirements.txt` | Pinned upstream revision of the matrix driver |
 | `.gitignore` | Excludes local environments, caches, and environment secrets from Git |
 
@@ -102,20 +104,22 @@ minutes while the page is visible. If the page cannot load weather, it shows
 
 ## Bluetooth page controls and telemetry
 
-Enable Bluetooth with `bluetoothctl power on`. For first-time pairing, open
-`bluetoothctl` in another terminal and enter the following commands. Keep
-that terminal open to handle the pairing prompt.
+For first-time pairing, run the matrix app from an interactive terminal on the
+Pi or in an SSH session. The Bluetooth adapter needs to be powered on.
 
-```text
-agent on
-default-agent
-pairable on
+```bash
+sudo .venv/bin/python pi_matrix.py --pair
 ```
 
-Start the Pi app on any page and run `Launch-PC-Telemetry.cmd` from the Windows
-companion repository. Click the LED Matrix icon in the Windows notification
-area and use **Previous** or **Next**. The controls switch between Clock & Weather
-and PC Telemetry.
+Start pairing from the phone or PC within two minutes. If both sides show a
+code, make sure they match and type `yes` in the Pi terminal. If the phone or PC
+asks for a code, enter the one shown in the Pi terminal. The matrix keeps
+running after the pairing window closes. Launch normally for devices that are
+already paired.
+
+Run `Launch-PC-Telemetry.cmd` from the Windows companion repository. Click the
+LED Matrix icon in the Windows notification area and use **Previous** or
+**Next** to switch the Pi between Clock & Weather and PC Telemetry.
 
 The Pi advertises the service while its app runs and requests readings once per
 second while PC Telemetry is visible. After five seconds without a valid reply
@@ -134,6 +138,28 @@ Both characteristics require an encrypted connection for writes.
 
 Unavailable values use `255` for percentages, `-32768` for temperature, and
 `4294967295` for VRAM. Each request expires after five seconds.
+
+## Android phone notifications
+
+Build or install the LED Matrix app from the `led_matrix_android` project in the
+parent workspace. With the Pi app running in `--pair` mode, select **Find
+matrix** on the phone, pick the Pi, and follow the pairing prompts on the phone
+and in the Pi terminal. Use **Send test alert** to confirm reception.
+Then enable notification access on the phone and select the apps to forward.
+
+The panel shows the app name and any available preview for four seconds, then
+returns to the selected page. PC telemetry requests pause while the alert is
+visible. The display keeps up to three pending alerts and drops the oldest
+pending alert when the queue fills.
+
+Phone alerts use encrypted writes with response to characteristic
+`d26e63c7-5dea-448c-8aba-3bfb56c6f453` on the existing Bluetooth service.
+Each write carries up to 20 bytes. The first byte is version `1` and the second
+contains the zero-based chunk index in the low seven bits and the final-chunk
+flag in the high bit. Concatenated chunk payloads contain the app name's byte
+length, the UTF-8 app name (1–32 bytes), and the UTF-8 preview (0–72 bytes).
+Incomplete transfers expire after ten seconds. The app can handle a connected
+phone and PC when the Pi's Bluetooth stack accepts both links.
 
 ## Update
 

@@ -1,6 +1,7 @@
 """Raspberry Pi application for a single 64 × 64 HUB75 panel."""
 
 import argparse
+from collections import deque
 from datetime import datetime
 import json
 from secrets import randbits
@@ -9,10 +10,12 @@ import sys
 from threading import Thread
 from time import monotonic
 from typing import NamedTuple
+import unicodedata
 from urllib.request import Request, urlopen
 
 from PIL import Image, ImageDraw
 
+from phone_notifications import AlertReceiver, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE, NOTIFICATION_UUID
 from telemetry_protocol import (
     PAGE_COMMAND, PAGE_CONTROL_UUID, PROTOCOL_VERSION, REQUEST, RESPONSE,
     SERVICE_UUID, TELEMETRY_TIMEOUT, TELEMETRY_UUID,
@@ -30,6 +33,7 @@ WEATHER_INTERVAL = 600
 WEATHER_RETRY = 60
 TELEMETRY_LABELS = ("CPU", "RAM", "GPU", "VRAM")
 SAMPLE_READINGS = ("22%", "48%", "35% 54°C", "4.2/12G")
+ALERT_DURATION_MS = 4000
 
 
 class WeatherReading(NamedTuple):
@@ -262,14 +266,45 @@ def draw_bitmap_text(draw, text, x, y, scale, color, *, row_scale=None):
         x += (width + 1) * scale
 
 
-def fit_condition(condition):
-    width = PIXELS - 4
+def fit_condition(condition, width=PIXELS - 4):
     text = " ".join(condition.split())
     if bitmap_width(text) <= width:
         return text
     while bitmap_width(text.rstrip() + "…") > width:
         text = text[:-1]
     return text.rstrip() + "…"
+
+
+def render_alert(alert):
+    frame = Image.new("RGB", (PIXELS, PIXELS), "#0c1820")
+    draw = ImageDraw.Draw(frame)
+    width = PIXELS - 8
+    app, preview = (
+        "".join(char for char in unicodedata.normalize("NFKD", text)
+                if not unicodedata.combining(char))
+        for text in alert
+    )
+    title = fit_condition(app, width)
+    draw_bitmap_text(draw, title, 4, 7, 1, "#55e1c2", row_scale=2)
+    draw.line((4, 21, 59, 21), fill="#28404b")
+
+    remaining = preview or "New alert"
+    for y in (27, 35, 43, 51):
+        if not remaining:
+            break
+        if y == 51 or bitmap_width(remaining) <= width:
+            line = fit_condition(remaining, width)
+            remaining = ""
+        else:
+            end = 1
+            while bitmap_width(remaining[:end + 1]) <= width:
+                end += 1
+            last_space = remaining.rfind(" ", 0, end + 1)
+            if last_space > 0:
+                end = last_space
+            line, remaining = remaining[:end], remaining[end:].lstrip()
+        draw_bitmap_text(draw, line, 4, y, 1, "#edfafb")
+    return frame
 
 
 def render_page(page, now, readings=SAMPLE_READINGS, status=None, *, weather=None):
@@ -328,8 +363,10 @@ class MatrixApp:
         self.telemetry = telemetry
         self.weather = WeatherSource()
         self.refresh_timer = None
+        self.alert_timer = None
+        self.alerts = deque(maxlen=3)
         if telemetry is not None:
-            telemetry.set_visible(page == TELEMETRY_PAGE)
+            telemetry.set_visible(PAGES[self.page_index] == TELEMETRY_PAGE)
 
     def refresh(self):
         now = datetime.now()
@@ -350,10 +387,34 @@ class MatrixApp:
         if page_index == self.page_index:
             return
         self.page_index = page_index
+        if self.alert_timer is not None:
+            return
         if self.telemetry is not None:
             self.telemetry.set_visible(PAGES[page_index] == TELEMETRY_PAGE)
         if self.refresh_timer is not None:
             self.cancel(self.refresh_timer)
+        self.refresh()
+
+    def show_alert(self, alert):
+        self.alerts.append(alert)
+        if self.alert_timer is not None:
+            return
+        if self.refresh_timer is not None:
+            self.cancel(self.refresh_timer)
+            self.refresh_timer = None
+        if self.telemetry is not None:
+            self.telemetry.set_visible(False)
+        self.advance_alert()
+
+    def advance_alert(self):
+        if self.alerts:
+            self.show_frame(render_alert(self.alerts.popleft()), "Phone notification")
+            self.alert_timer = self.schedule(ALERT_DURATION_MS, self.advance_alert)
+            return
+
+        self.alert_timer = None
+        if self.telemetry is not None:
+            self.telemetry.set_visible(PAGES[self.page_index] == TELEMETRY_PAGE)
         self.refresh()
 
     def draw_page(self, now):
@@ -372,8 +433,8 @@ class MatrixApp:
         self.show_frame(render_page(page, now, readings, status, weather=weather), caption)
 
 
-def start_bluetooth(telemetry, change_page):
-    """Export the telemetry service on a powered BlueZ adapter."""
+def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
+    """Export the matrix service on a powered BlueZ adapter."""
     import dbus
     import dbus.service
     from dbus.mainloop.glib import DBusGMainLoop
@@ -389,7 +450,9 @@ def start_bluetooth(telemetry, change_page):
     service_path = f"{app_path}/service"
     characteristic_path = f"{service_path}/data"
     page_control_path = f"{service_path}/page"
+    phone_alert_path = f"{service_path}/phone"
     advertisement_path = "/org/ledmatrix/advertisement"
+    alert_receiver = AlertReceiver()
 
     class ExportedObject(dbus.service.Object):
         def __init__(self, path, interface, values):
@@ -408,6 +471,7 @@ def start_bluetooth(telemetry, change_page):
                 service_path: {service.interface: service.values},
                 characteristic_path: {characteristic.interface: characteristic.values},
                 page_control_path: {page_control.interface: page_control.values},
+                phone_alert_path: {phone_alert.interface: phone_alert.values},
             }
 
     class NotPermitted(dbus.DBusException):
@@ -420,13 +484,14 @@ def start_bluetooth(telemetry, change_page):
         _dbus_error_name = "org.bluez.Error.Failed"
 
     class WriteCharacteristic(ExportedObject):
-        def __init__(self, path, uuid, flags, packet, receive):
+        def __init__(self, path, uuid, flags, size, receive, *, max_size=None):
             super().__init__(path, characteristic_interface, {
                 "UUID": uuid,
                 "Service": dbus.ObjectPath(service_path),
                 "Flags": dbus.Array(flags, signature="s"),
             })
-            self.packet_size = packet.size
+            self.min_size = size
+            self.max_size = size if max_size is None else max_size
             self.receive = receive
 
         @dbus.service.method(
@@ -436,12 +501,24 @@ def start_bluetooth(telemetry, change_page):
         def WriteValue(self, value, options, sender):
             if sender != bluez or options.get("offset", 0) or options.get("prepare-authorize"):
                 raise NotPermitted()
-            if len(value) != self.packet_size:
+            if not self.min_size <= len(value) <= self.max_size:
                 raise InvalidLength()
             try:
-                self.receive(value)
+                self.receive_packet(value, options)
             except ValueError as error:
                 raise InvalidPacket(str(error)) from error
+
+        def receive_packet(self, value, _options):
+            self.receive(value)
+
+    class AlertCharacteristic(WriteCharacteristic):
+        def receive_packet(self, value, options):
+            peer = options.get("device")
+            if not peer:
+                raise NotPermitted()
+            alert = alert_receiver.receive(peer, bytes(value))
+            if alert is not None:
+                self.receive(alert)
 
     class TelemetryCharacteristic(WriteCharacteristic):
         @dbus.service.signal(properties, signature="sa{sv}as")
@@ -504,11 +581,15 @@ def start_bluetooth(telemetry, change_page):
         })
         characteristic = TelemetryCharacteristic(
             characteristic_path, TELEMETRY_UUID,
-            ["notify", "encrypt-notify", "encrypt-write"], RESPONSE, telemetry.receive,
+            ["notify", "encrypt-notify", "encrypt-write"], RESPONSE.size, telemetry.receive,
         )
         page_control = WriteCharacteristic(
             page_control_path, PAGE_CONTROL_UUID, ["encrypt-write"],
-            PAGE_COMMAND, receive_page_command,
+            PAGE_COMMAND.size, receive_page_command,
+        )
+        phone_alert = AlertCharacteristic(
+            phone_alert_path, NOTIFICATION_UUID, ["encrypt-write"],
+            MIN_CHUNK_SIZE, show_alert, max_size=MAX_CHUNK_SIZE,
         )
         Application(bus, app_path)
         Advertisement(advertisement_path, advertisement_interface, {
@@ -522,7 +603,20 @@ def start_bluetooth(telemetry, change_page):
         if bus is not None:
             bus.close()
         raise RuntimeError(str(error)) from error
-    return bus
+
+    pairing = None
+    if pair:
+        try:
+            from pairing_agent import TerminalPairingAgent
+
+            pairing = TerminalPairingAgent(bus, bluez, adapter_path)
+            pairing.start()
+        except (ImportError, OSError, dbus.DBusException) as error:
+            if pairing is not None:
+                pairing.close()
+                pairing = None
+            print(f"Bluetooth pairing is unavailable: {error}", file=sys.stderr)
+    return bus, pairing
 
 
 def main():
@@ -531,7 +625,10 @@ def main():
     parser.add_argument(
         "--led-gpio-mapping", default="regular", help="GPIO mapping for your matrix adapter"
     )
+    parser.add_argument("--pair", action="store_true", help="Approve new Bluetooth devices in this terminal")
     args = parser.parse_args()
+    if args.pair and not sys.stdin.isatty():
+        parser.error("--pair requires an interactive terminal")
 
     from gi.repository import GLib
     from rgbmatrix import RGBMatrix, RGBMatrixOptions
@@ -547,6 +644,7 @@ def main():
     loop = GLib.MainLoop()
     telemetry = TelemetryReceiver()
     bus = None
+    pairing = None
 
     def show_frame(frame, _caption):
         matrix.SetImage(frame)
@@ -558,7 +656,7 @@ def main():
 
     try:
         try:
-            bus = start_bluetooth(telemetry, app.change_page)
+            bus, pairing = start_bluetooth(telemetry, app.change_page, app.show_alert, pair=args.pair)
         except (ImportError, RuntimeError) as error:
             print(f"Bluetooth telemetry unavailable: {error}", file=sys.stderr)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
@@ -568,6 +666,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if pairing is not None:
+            pairing.close()
         if bus is not None:
             bus.close()
         matrix.Clear()
