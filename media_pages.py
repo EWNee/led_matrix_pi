@@ -77,8 +77,8 @@ class MediaPages:
             self.started = monotonic()
         else:
             track = decode_track(bytes(data), self.cover)
-            self.cover = track['cover'] if track else b''
             self.music.update(track, monotonic())
+            self.cover = track['cover'] if track else b''
 
     def image_frame(self, now):
         if not self.frames:

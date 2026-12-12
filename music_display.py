@@ -5,6 +5,8 @@ import unicodedata
 
 from PIL import Image, ImageDraw
 
+from bitmap_text import bitmap_width, draw_bitmap_text
+
 
 _TIMEOUT = 15.0
 _ART_SIZE = 44
@@ -36,8 +38,6 @@ class MusicDisplay:
 
     @staticmethod
     def _line(text, color):
-        from pi_matrix import bitmap_width, draw_bitmap_text
-
         text = ''.join(c for c in unicodedata.normalize('NFKD', text)
                        if not unicodedata.combining(c))
         text = text.replace('’', "'").replace('–', '-')

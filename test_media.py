@@ -45,6 +45,13 @@ class MediaTests(unittest.TestCase):
         self.send(MUSIC, encode_track(None, checksum))
         self.assertEqual(render(3).tobytes(), idle)
 
+    def test_music_without_importable_entrypoint(self):
+        # Running pi_matrix.py directly loads it as __main__. After matrix setup
+        # the unprivileged process may no longer be able to access the checkout.
+        with patch.dict('sys.modules', {'pi_matrix': None}):
+            self.send(MUSIC, encode_track(self.track, 0), size=180)
+        self.assertEqual(self.pages.cover, self.track['cover'])
+
     def test_gif_loop_and_atomic_replacement(self):
         data = FRAME_TIME.pack(100) + b'\xe0' * 4096 + FRAME_TIME.pack(150) + b'\x03' * 4096
         payload = zlib.compress(data)

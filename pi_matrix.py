@@ -4,6 +4,7 @@ import argparse
 from collections import deque
 from datetime import datetime
 import json
+import logging
 from secrets import randbits
 import signal
 import sys
@@ -15,6 +16,7 @@ from urllib.request import Request, urlopen
 
 from PIL import Image, ImageDraw
 
+from bitmap_text import bitmap_width, draw_bitmap_text
 from media_pages import MediaPages
 from media_protocol import CHUNK, MAX_WRITE, MEDIA_UUID
 from phone_notifications import (
@@ -190,92 +192,6 @@ class TelemetryReceiver:
         if self.readings is None:
             return None, "WAITING FOR PC"
         return self.readings, None
-
-
-# Tom Thumb glyphs by Brian Swetland and Robey Pointer, used under CC0.
-# https://okulo.org/2010/01/23/tiny-monospace-font.html
-# Each number is one row of dots, with the leftmost dot in the highest bit.
-GLYPHS = {
-    "A": (2, 5, 7, 5, 5),
-    "B": (6, 5, 6, 5, 6),
-    "C": (3, 4, 4, 4, 3),
-    "D": (6, 5, 5, 5, 6),
-    "E": (7, 4, 7, 4, 7),
-    "F": (7, 4, 7, 4, 4),
-    "G": (3, 4, 7, 5, 3),
-    "H": (5, 5, 7, 5, 5),
-    "I": (7, 2, 2, 2, 7),
-    "J": (1, 1, 1, 5, 2),
-    "K": (5, 5, 6, 5, 5),
-    "L": (4, 4, 4, 4, 7),
-    "M": (5, 7, 7, 5, 5),
-    "N": (5, 7, 7, 7, 5),
-    "O": (2, 5, 5, 5, 2),
-    "P": (6, 5, 6, 4, 4),
-    "Q": (2, 5, 5, 7, 3),
-    "R": (6, 5, 7, 6, 5),
-    "S": (3, 4, 2, 1, 6),
-    "T": (7, 2, 2, 2, 2),
-    "U": (5, 5, 5, 5, 3),
-    "V": (5, 5, 5, 2, 2),
-    "W": (5, 5, 7, 7, 5),
-    "X": (5, 5, 2, 5, 5),
-    "Y": (5, 5, 2, 2, 2),
-    "Z": (7, 1, 2, 4, 7),
-    "0": (3, 5, 5, 5, 6),
-    "1": (1, 3, 1, 1, 1),
-    "2": (6, 1, 2, 4, 7),
-    "3": (6, 1, 2, 1, 6),
-    "4": (5, 5, 7, 1, 1),
-    "5": (7, 4, 6, 1, 6),
-    "6": (3, 4, 7, 5, 7),
-    "7": (7, 1, 2, 4, 4),
-    "8": (7, 5, 7, 5, 7),
-    "9": (7, 5, 7, 1, 6),
-    " ": (0, 0, 0, 0, 0),
-    "%": (4, 1, 2, 4, 1),
-    "!": (1, 1, 1, 0, 1),
-    "&": (4, 10, 4, 11, 5),
-    "#": (10, 31, 10, 31, 10),
-    '"': (5, 5, 0, 0, 0),
-    "_": (0, 0, 0, 0, 7),
-    "'": (1, 1, 0, 0, 0),
-    "(": (1, 2, 2, 2, 1),
-    ")": (2, 1, 1, 1, 2),
-    "+": (0, 2, 7, 2, 0),
-    ",": (0, 0, 0, 1, 2),
-    "-": (0, 0, 7, 0, 0),
-    ".": (0, 0, 0, 0, 1),
-    "/": (1, 1, 2, 4, 4),
-    ":": (0, 1, 0, 1, 0),
-    "?": (7, 1, 2, 0, 2),
-    "°": (2, 5, 2, 0, 0),
-    "—": (0, 0, 7, 0, 0),
-    "…": (0, 0, 0, 0, 21),
-}
-
-
-def bitmap_glyphs(text):
-    for char in text.upper():
-        rows = GLYPHS.get(char, GLYPHS["?"])
-        yield rows, max(rows).bit_length() or 2
-
-
-def bitmap_width(text):
-    return max(0, sum(width + 1 for _, width in bitmap_glyphs(text)) - 1)
-
-
-def draw_bitmap_text(draw, text, x, y, scale, color, *, row_scale=None):
-    if row_scale is None:
-        row_scale = scale
-    for rows, width in bitmap_glyphs(text):
-        for row, bits in enumerate(rows):
-            top = y + row * row_scale
-            for column in range(width):
-                if bits & (1 << (width - column - 1)):
-                    left = x + column * scale
-                    draw.rectangle((left, top, left + scale - 1, top + row_scale - 1), fill=color)
-        x += (width + 1) * scale
 
 
 def fit_condition(condition, width=PIXELS - 4):
@@ -552,7 +468,15 @@ def start_bluetooth(telemetry, change_page, show_alert, media, *, pair=False):
             peer = options.get("device")
             if not peer:
                 raise NotPermitted()
-            self.receive(peer, bytes(value))
+            packet = bytes(value)
+            try:
+                self.receive(peer, packet)
+            except Exception:
+                # BlueZ reports only ATT 0x0e to Windows. Keep the cause on the Pi.
+                _, kind, offset, total = CHUNK.unpack_from(packet)
+                logging.exception("Media write failed: kind=%d offset=%d total=%d size=%d",
+                                  kind, offset, total, len(packet))
+                raise
 
     class AlertCharacteristic(WriteCharacteristic):
         def __init__(self, path, uuid, receiver):
