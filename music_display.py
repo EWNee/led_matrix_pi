@@ -9,13 +9,14 @@ from bitmap_text import bitmap_width, draw_bitmap_text
 
 
 _TIMEOUT = 15.0
-_ART_SIZE = 44
+_COVER_SIZE = 44  # Keep the Bluetooth payload compatible with existing senders.
+_ART_SIZE = 52
 
 
 @dataclass(frozen=True)
 class _Track:
     labels: tuple
-    lines: tuple
+    line: Image.Image
     cover: bytes
     art: Image.Image
     started: float
@@ -34,7 +35,7 @@ class MusicDisplay:
     def __init__(self):
         self._track = None
         self._mask = Image.new("L", (_ART_SIZE, _ART_SIZE))
-        ImageDraw.Draw(self._mask).ellipse((0, 0, 43, 43), fill=255)
+        ImageDraw.Draw(self._mask).ellipse((0, 0, _ART_SIZE - 1, _ART_SIZE - 1), fill=255)
 
     @staticmethod
     def _line(text, color):
@@ -45,10 +46,22 @@ class MusicDisplay:
         draw_bitmap_text(ImageDraw.Draw(strip), text, 0, 0, 1, color)
         return strip
 
+    @classmethod
+    def _marquee(cls, title, artist):
+        song = cls._line(title, '#ffffff')
+        if not artist:
+            return song
+        name = cls._line(artist, '#55aaff')
+        strip = Image.new('RGB', (song.width + 9 + name.width, 5))
+        strip.paste(song, (0, 0))
+        ImageDraw.Draw(strip).line((song.width + 3, 2, song.width + 5, 2), fill='#8292a3')
+        strip.paste(name, (song.width + 9, 0))
+        return strip
+
     @staticmethod
     def _art(cover):
-        size = (_ART_SIZE, _ART_SIZE)
-        if len(cover) == _ART_SIZE * _ART_SIZE * 3:
+        size = (_COVER_SIZE, _COVER_SIZE)
+        if len(cover) == _COVER_SIZE * _COVER_SIZE * 3:
             return Image.frombytes("RGB", size, cover)
 
         # A record with a moving highlight when metadata has no artwork.
@@ -73,14 +86,17 @@ class MusicDisplay:
         if previous and previous.labels == labels and now - previous.updated < _TIMEOUT:
             started = previous.started
             angle = previous.angle_at(now)
-            lines = previous.lines
+            line = previous.line
         else:
             started = now
             angle = 0.0
-            lines = (self._line(labels[0], "#edfafb"), self._line(labels[1], "#85cadb"))
+            line = self._marquee(*labels)
 
-        art = previous.art if previous and previous.cover == cover else self._art(cover)
-        self._track = _Track(labels, lines, cover, art, started, now, angle,
+        if previous and previous.cover == cover:
+            art = previous.art
+        else:
+            art = self._art(cover).resize(self._mask.size, Image.BILINEAR)
+        self._track = _Track(labels, line, cover, art, started, now, angle,
                              track["playing"], track["position"], track["duration"])
 
     def render(self, now):
@@ -92,18 +108,17 @@ class MusicDisplay:
             return frame
 
         art = track.art.rotate(track.angle_at(now), resample=Image.BILINEAR)
-        frame.paste(art, (10, 0), self._mask)
+        frame.paste(art, ((64 - _ART_SIZE) // 2, 0), self._mask)
 
-        # Scroll only overflowing lines; metadata refreshes don't restart them.
-        pixels = int(max(0, now - track.started) * 12)
-        for line, y in zip(track.lines, (46, 54)):
-            if line.width <= 64:
-                frame.paste(line, ((64 - line.width) // 2, y))
-            else:
-                period = line.width + 10
-                x = -(pixels % period)
-                frame.paste(line, (x, y))
-                frame.paste(line, (x + period, y))
+        # Keep the two colors together across wraps and artwork refreshes.
+        line = track.line
+        if line.width <= 64:
+            frame.paste(line, ((64 - line.width) // 2, 54))
+        else:
+            period = line.width + 10
+            x = -(int(max(0, now - track.started) * 12) % period)
+            frame.paste(line, (x, 54))
+            frame.paste(line, (x + period, 54))
 
         draw.rectangle((0, 62, 63, 63), fill="#233346")
         if track.duration > 0:

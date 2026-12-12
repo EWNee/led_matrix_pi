@@ -45,6 +45,23 @@ class MediaTests(unittest.TestCase):
         self.send(MUSIC, encode_track(None, checksum))
         self.assertEqual(render(3).tobytes(), idle)
 
+    def test_one_scrolling_line_and_late_cover(self):
+        music = self.pages.music
+        track = dict(self.track, title='A long song title', cover=b'\xff' * COVER_SIZE)
+        music.update(track, 0)
+        first = music.render(0)
+        self.assertEqual(first.crop((0, 0, 64, 52)).getbbox(), (6, 0, 58, 52))
+        text = (0, 54, 64, 59)
+        before = music.render(3).crop(text)
+        self.assertNotEqual(first.crop(text).tobytes(), before.tobytes())
+        colors = {color for _, color in before.getcolors()}
+        self.assertIn((255, 255, 255), colors)
+        self.assertIn((85, 170, 255), colors)
+        music.update(dict(track, cover=b'\x80' * COVER_SIZE), 3)
+        after = music.render(3)
+        self.assertEqual(after.getpixel((32, 26)), (128, 128, 128))
+        self.assertEqual(after.crop(text).tobytes(), before.tobytes())
+
     def test_music_without_importable_entrypoint(self):
         # Running pi_matrix.py directly loads it as __main__. After matrix setup
         # the unprivileged process may no longer be able to access the checkout.

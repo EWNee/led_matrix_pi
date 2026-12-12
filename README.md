@@ -148,8 +148,9 @@ Unavailable values use `255` for percentages, `-32768` for temperature, and
 
 **Now Playing** asks for the current Windows media session once per second
 while visible. Start YouTube Music in a browser with Windows media controls.
-Album artwork spins during playback and freezes on pause. Long titles and artist
-names scroll; the progress bar fills when the player reports a duration. Missing
+The 52-pixel disc spins during playback and freezes on pause. The white title and
+blue artist share one line that scrolls if needed. The progress bar fills when
+the player reports a duration. Missing
 art uses a generic record. No session or 15 seconds without updates shows only
 a grey circle.
 
