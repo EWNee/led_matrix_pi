@@ -11,6 +11,7 @@ from bitmap_text import bitmap_width, draw_bitmap_text
 _TIMEOUT = 15.0
 _COVER_SIZE = 44  # Keep the Bluetooth payload compatible with existing senders.
 _ART_SIZE = 52
+_TEXT_Y = 56
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,8 @@ class MusicDisplay:
         text = text.replace('’', "'").replace('–', '-')
         strip = Image.new("RGB", (max(1, bitmap_width(text)), 5))
         draw_bitmap_text(ImageDraw.Draw(strip), text, 0, 0, 1, color)
-        return strip
+        # Preserve thin crossbars that nearest-neighbor scaling would skip.
+        return strip.resize((strip.width, 4), Image.BOX)
 
     @classmethod
     def _marquee(cls, title, artist):
@@ -52,7 +54,7 @@ class MusicDisplay:
         if not artist:
             return song
         name = cls._line(artist, '#55aaff')
-        strip = Image.new('RGB', (song.width + 9 + name.width, 5))
+        strip = Image.new('RGB', (song.width + 9 + name.width, song.height))
         strip.paste(song, (0, 0))
         ImageDraw.Draw(strip).line((song.width + 3, 2, song.width + 5, 2), fill='#8292a3')
         strip.paste(name, (song.width + 9, 0))
@@ -108,17 +110,20 @@ class MusicDisplay:
             return frame
 
         art = track.art.rotate(track.angle_at(now), resample=Image.BILINEAR)
-        frame.paste(art, ((64 - _ART_SIZE) // 2, 0), self._mask)
+        # Row 0 is blank, the rim spans rows 1–54, and row 55 separates the text.
+        left = (64 - _ART_SIZE) // 2
+        draw.ellipse((left - 1, 1, left + _ART_SIZE, _ART_SIZE + 2), fill='white')
+        frame.paste(art, (left, 2), self._mask)
 
         # Keep the two colors together across wraps and artwork refreshes.
         line = track.line
         if line.width <= 64:
-            frame.paste(line, ((64 - line.width) // 2, 54))
+            frame.paste(line, ((64 - line.width) // 2, _TEXT_Y))
         else:
             period = line.width + 10
             x = -(int(max(0, now - track.started) * 12) % period)
-            frame.paste(line, (x, 54))
-            frame.paste(line, (x + period, 54))
+            frame.paste(line, (x, _TEXT_Y))
+            frame.paste(line, (x + period, _TEXT_Y))
 
         draw.rectangle((0, 62, 63, 63), fill="#233346")
         if track.duration > 0:

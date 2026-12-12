@@ -50,8 +50,9 @@ class MediaTests(unittest.TestCase):
         track = dict(self.track, title='A long song title', cover=b'\xff' * COVER_SIZE)
         music.update(track, 0)
         first = music.render(0)
-        self.assertEqual(first.crop((0, 0, 64, 52)).getbbox(), (6, 0, 58, 52))
-        text = (0, 54, 64, 59)
+        self.assertEqual(first.crop((0, 0, 64, 56)).getbbox(), (5, 1, 59, 55))
+        self.assertEqual(first.crop((0, 55, 64, 62)).getbbox()[1::2], (1, 5))
+        text = (0, 56, 64, 60)
         before = music.render(3).crop(text)
         self.assertNotEqual(first.crop(text).tobytes(), before.tobytes())
         colors = {color for _, color in before.getcolors()}
@@ -59,7 +60,10 @@ class MediaTests(unittest.TestCase):
         self.assertIn((85, 170, 255), colors)
         music.update(dict(track, cover=b'\x80' * COVER_SIZE), 3)
         after = music.render(3)
-        self.assertEqual(after.getpixel((32, 26)), (128, 128, 128))
+        for point in ((32, 1), (32, 54), (5, 28), (58, 28)):
+            self.assertEqual(after.getpixel(point), (255, 255, 255))
+        for point in ((32, 2), (32, 53), (6, 28), (57, 28)):
+            self.assertEqual(after.getpixel(point), (128, 128, 128))
         self.assertEqual(after.crop(text).tobytes(), before.tobytes())
 
     def test_music_without_importable_entrypoint(self):
