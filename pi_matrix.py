@@ -15,6 +15,8 @@ from urllib.request import Request, urlopen
 
 from PIL import Image, ImageDraw
 
+from media_pages import MediaPages
+from media_protocol import CHUNK, MAX_WRITE, MEDIA_UUID
 from phone_notifications import (
     AlertReceiver, ICON_SIZE, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE, NOTIFICATION_UUID,
     STYLED_NOTIFICATION_UUID, STYLED_VERSION,
@@ -28,7 +30,9 @@ from telemetry_protocol import (
 PIXELS = 64
 CLOCK_WEATHER_PAGE = "Clock & Weather"
 TELEMETRY_PAGE = "PC Telemetry"
-PAGES = (CLOCK_WEATHER_PAGE, TELEMETRY_PAGE)
+MUSIC_PAGE = "Now Playing"
+IMAGE_PAGE = "Image"
+PAGES = (CLOCK_WEATHER_PAGE, TELEMETRY_PAGE, MUSIC_PAGE, IMAGE_PAGE)
 PAGE_ALIASES = {"Clock": CLOCK_WEATHER_PAGE, "Weather": CLOCK_WEATHER_PAGE}
 NWS_POINT = "https://api.weather.gov/points/38.9872,-76.9404"
 NWS_OBSERVATION = "https://api.weather.gov/stations/KCGS/observations/latest"
@@ -230,6 +234,11 @@ GLYPHS = {
     "9": (7, 5, 7, 1, 6),
     " ": (0, 0, 0, 0, 0),
     "%": (4, 1, 2, 4, 1),
+    "!": (1, 1, 1, 0, 1),
+    "&": (4, 10, 4, 11, 5),
+    "#": (10, 31, 10, 31, 10),
+    '"': (5, 5, 0, 0, 0),
+    "_": (0, 0, 0, 0, 7),
     "'": (1, 1, 0, 0, 0),
     "(": (1, 2, 2, 2, 1),
     ")": (2, 1, 1, 1, 2),
@@ -349,6 +358,10 @@ def render_page(page, now, readings=SAMPLE_READINGS, status=None, *, weather=Non
             center(temperature, 42, 1, dim)
             center(f"L {low}°   H {high}°", 49, 1, dim)
             center(fit_condition(weather.condition), 56, 1, dim)
+    elif page == IMAGE_PAGE:
+        center("UPLOAD IMAGE", 29, 1, dim)
+    elif page == MUSIC_PAGE:
+        draw.ellipse((10, 10, 53, 53), fill="#555555")
     else:
         center("PC STATS", 3, 2, accent)
         draw.line((4, 15, 59, 15), fill="#28404b")
@@ -373,6 +386,7 @@ class MatrixApp:
         self.page_index = PAGES.index(PAGE_ALIASES.get(page, page))
         self.telemetry = telemetry
         self.weather = WeatherSource()
+        self.media = MediaPages()
         self.refresh_timer = None
         self.alert_timer = None
         self.alerts = deque(maxlen=3)
@@ -384,13 +398,12 @@ class MatrixApp:
         page = PAGES[self.page_index]
         if page == CLOCK_WEATHER_PAGE:
             self.weather.refresh_if_due()
-        self.draw_page(now)
-        delay_ms = 60_000 - now.second * 1000 - now.microsecond // 1000
-        if page == CLOCK_WEATHER_PAGE:
-            delay_ms = 1000
-        elif self.telemetry is not None and page == TELEMETRY_PAGE:
-            self.telemetry.request_readings()
-            delay_ms = 1000
+        delay_ms = self.draw_page(now)
+        if self.telemetry is not None:
+            if page == TELEMETRY_PAGE:
+                self.telemetry.request_readings()
+            elif page == MUSIC_PAGE:
+                self.media.request_music(self.telemetry.send, monotonic())
         self.refresh_timer = self.schedule(delay_ms, self.refresh)
 
     def change_page(self, step):
@@ -398,6 +411,7 @@ class MatrixApp:
         if page_index == self.page_index:
             return
         self.page_index = page_index
+        self.media.next_request = 0
         if self.alert_timer is not None:
             return
         if self.telemetry is not None:
@@ -441,10 +455,18 @@ class MatrixApp:
                 caption += "  ·  Sample data"
             else:
                 readings, status = self.telemetry.display_values()
+        elif page == MUSIC_PAGE:
+            self.show_frame(self.media.music.render(monotonic()), caption)
+            return 50
+        elif page == IMAGE_PAGE:
+            frame, delay = self.media.image_frame(monotonic())
+            self.show_frame(frame if frame is not None else render_page(page, now), caption)
+            return delay
         self.show_frame(render_page(page, now, readings, status, weather=weather), caption)
+        return 1000
 
 
-def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
+def start_bluetooth(telemetry, change_page, show_alert, media, *, pair=False):
     """Export the matrix service on a powered BlueZ adapter."""
     import dbus
     import dbus.service
@@ -461,6 +483,7 @@ def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
     service_path = f"{app_path}/service"
     characteristic_path = f"{service_path}/data"
     page_control_path = f"{service_path}/page"
+    media_path = f"{service_path}/media"
     phone_alert_path = f"{service_path}/phone"
     styled_alert_path = f"{service_path}/styled_alert"
     advertisement_path = "/org/ledmatrix/advertisement"
@@ -484,6 +507,7 @@ def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
                 page_control_path: {page_control.interface: page_control.values},
                 phone_alert_path: {phone_alert.interface: phone_alert.values},
                 styled_alert_path: {styled_alert.interface: styled_alert.values},
+                media_path: {media_control.interface: media_control.values},
             }
 
     class NotPermitted(dbus.DBusException):
@@ -522,6 +546,13 @@ def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
 
         def receive_packet(self, value, _options):
             self.receive(value)
+
+    class MediaCharacteristic(WriteCharacteristic):
+        def receive_packet(self, value, options):
+            peer = options.get("device")
+            if not peer:
+                raise NotPermitted()
+            self.receive(peer, bytes(value))
 
     class AlertCharacteristic(WriteCharacteristic):
         def __init__(self, path, uuid, receiver):
@@ -605,6 +636,10 @@ def start_bluetooth(telemetry, change_page, show_alert, *, pair=False):
         )
         phone_alert = AlertCharacteristic(phone_alert_path, NOTIFICATION_UUID, AlertReceiver())
         styled_alert = AlertCharacteristic(styled_alert_path, STYLED_NOTIFICATION_UUID, AlertReceiver(STYLED_VERSION))
+        media_control = MediaCharacteristic(
+            media_path, MEDIA_UUID, ["encrypt-write"], CHUNK.size + 1,
+            media.receive, max_size=MAX_WRITE,
+        )
         Application(bus, app_path)
         Advertisement(advertisement_path, advertisement_interface, {
             "Type": "peripheral",
@@ -670,7 +705,7 @@ def main():
 
     try:
         try:
-            bus, pairing = start_bluetooth(telemetry, app.change_page, app.show_alert, pair=args.pair)
+            bus, pairing = start_bluetooth(telemetry, app.change_page, app.show_alert, app.media, pair=args.pair)
         except (ImportError, RuntimeError) as error:
             print(f"Bluetooth telemetry unavailable: {error}", file=sys.stderr)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)

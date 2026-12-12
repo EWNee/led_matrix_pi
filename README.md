@@ -1,7 +1,7 @@
 # Raspberry Pi LED Matrix
 
 Display the clock and live College Park weather together, or switch to Windows
-PC telemetry on one 64 × 64 HUB75 panel. Clone this repository onto the Raspberry Pi.
+PC telemetry, Windows media playback and uploaded images/GIFs on one 64 × 64 HUB75 panel. Clone this repository onto the Raspberry Pi.
 
 The [Windows companion repository](https://github.com/EWNee/led_matrix_simulator)
 contains the desktop simulator and Bluetooth telemetry sender. For Windows
@@ -13,6 +13,8 @@ renderer and Bluetooth packet definitions.
 | --- | --- |
 | `pi_matrix.py` | Drawing, page state, weather retrieval, Bluetooth receiver, and matrix output |
 | `telemetry_protocol.py` | Bluetooth service UUIDs and request/reply packet definitions |
+| `media_protocol.py` | Shared packet formats for music and uploads |
+| `media_pages.py`, `music_display.py` | Transfer assembly, GIF playback and animated album art |
 | `phone_notifications.py` | Bluetooth phone alert format and validation |
 | `pairing_agent.py` | First-time Bluetooth pairing prompts in the Pi terminal |
 | `requirements.txt` | Pinned upstream revision of the matrix driver |
@@ -83,6 +85,8 @@ Launch with the expected mapping and your chosen page.
 sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular
 sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "Clock & Weather"
 sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "PC Telemetry"
+sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "Now Playing"
+sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page Image
 ```
 
 The app opens on Clock & Weather by default. The previous `--page Clock` and
@@ -119,7 +123,8 @@ already paired.
 
 Run `Launch-PC-Telemetry.cmd` from the Windows companion repository. Click the
 LED Matrix icon in the Windows notification area and use **Previous** or
-**Next** to switch the Pi between Clock & Weather and PC Telemetry.
+**Next** to cycle through Clock & Weather, PC Telemetry, Now Playing and Image.
+Update both Windows checkouts and the Pi checkout, then restart both apps.
 
 The Pi advertises the service while its app runs and requests readings once per
 second while PC Telemetry is visible. After five seconds without a valid reply
@@ -138,6 +143,26 @@ Both characteristics require an encrypted connection for writes.
 
 Unavailable values use `255` for percentages, `-32768` for temperature, and
 `4294967295` for VRAM. Each request expires after five seconds.
+
+## Music and images
+
+**Now Playing** asks for the current Windows media session once per second
+while visible. Start YouTube Music in a browser with Windows media controls.
+Album artwork spins during playback and freezes on pause. Long titles and artist
+names scroll; the progress bar fills when the player reports a duration. Missing
+art uses a generic record. No session or 15 seconds without updates shows only
+a grey circle.
+
+**Image** shows the most recent successful **Upload image or GIF…** from the
+Windows tray controls. The Pi loops animated GIF frames locally. Content stays
+in memory until replaced or the app restarts. No network share is needed.
+
+Music requests use `<BBI` (version 1, type 1, cached cover CRC32) on the existing
+telemetry notification characteristic. Media uses encrypted writes with response
+to `d26e63c7-5dea-448c-8aba-3bfb56c6f455`. Each chunk starts with `<BBII`
+(version, music=1 or image=2, byte offset, total bytes). Album art is 44 × 44 RGB,
+sent only on cache misses. Image payloads are zlib-compressed sequences of
+`<H` frame delay in milliseconds and 4096 RGB332 pixels per frame.
 
 ## Android phone notifications
 
