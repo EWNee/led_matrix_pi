@@ -1,22 +1,19 @@
 # Raspberry Pi LED Matrix
 
 Display the clock and live College Park weather together, or switch to Windows
-PC telemetry, Windows media playback and uploaded images/GIFs on one 64 × 64 HUB75 panel. Clone this repository onto the Raspberry Pi.
+PC telemetry or uploaded images/GIFs on one 64 × 64 HUB75 panel. Clone this repository onto the Raspberry Pi.
 
-The [Windows companion repository](https://github.com/EWNee/led_matrix_simulator)
-contains the desktop simulator and Bluetooth telemetry sender. For Windows
-setup, see its README. Keep the `led_matrix_pi` and `led_matrix_simulator`
-checkouts side by side on the PC so the companion can use this repository's
-renderer and Bluetooth packet definitions.
+Keep the Windows companion folder `led_matrix_pc` next to `led_matrix_pi`
+on the PC so both programs use the same Bluetooth packet definitions.
 
 | File | Purpose |
 | --- | --- |
-| `pi_matrix.py` | Drawing, page state, weather retrieval, Bluetooth receiver, and matrix output |
-| `telemetry_protocol.py` | Bluetooth service UUIDs and request/reply packet definitions |
-| `media_protocol.py` | Shared packet formats for music and uploads |
-| `media_pages.py`, `music_display.py` | Transfer assembly, GIF playback and animated album art |
-| `phone_notifications.py` | Bluetooth phone alert format and validation |
-| `pairing_agent.py` | First-time Bluetooth pairing prompts in the Pi terminal |
+| `pi_matrix.py` | Page changes, refresh scheduling, telemetry and panel output |
+| `display.py` | Draw clock, weather, PC readings and bitmap text |
+| `weather.py` | Fetch and cache NWS observations and forecasts |
+| `bluetooth_server.py` | Register BlueZ services, route writes and send telemetry requests |
+| `media_pages.py` | Receive images and select GIF frames |
+| `protocol.py` | Shared Bluetooth packet formats, image dimensions and pixel colors |
 | `requirements.txt` | Pinned upstream revision of the matrix driver |
 | `.gitignore` | Excludes local environments, caches, and environment secrets from Git |
 
@@ -82,15 +79,14 @@ connecting power. Seengreat documents a default-enabled Pi power feed.
 Launch with the expected mapping and your chosen page.
 
 ```bash
-sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular
-sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "Clock & Weather"
-sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "PC Telemetry"
-sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page "Now Playing"
-sudo .venv/bin/python pi_matrix.py --led-gpio-mapping regular --page Image
+sudo .venv/bin/python pi_matrix.py
+sudo .venv/bin/python pi_matrix.py --page "Clock & Weather"
+sudo .venv/bin/python pi_matrix.py --page "PC Telemetry"
+sudo .venv/bin/python pi_matrix.py --page Image
 ```
 
-The app opens on Clock & Weather by default. The previous `--page Clock` and
-`--page Weather` arguments also open the combined page. Use the Windows
+The app defaults to Clock & Weather. Use the exact page names above with
+`--page`. The GPIO mapping is set to `regular` in `pi_matrix.py`. Use the Windows
 companion to switch pages over Bluetooth. Physical joystick input is still to be implemented.
 Press Ctrl+C to clear the panel and exit. Physical panel output and the
 Bluetooth connection require hardware testing.
@@ -108,22 +104,41 @@ minutes while the page is visible. If the page cannot load weather, it shows
 
 ## Bluetooth page controls and telemetry
 
-For first-time pairing, run the matrix app from an interactive terminal on the
-Pi or in an SSH session. The Bluetooth adapter needs to be powered on.
+### One-time pairing
 
-```bash
-sudo .venv/bin/python pi_matrix.py --pair
+Skip this step for an already bonded PC. Start the display normally
+with `sudo .venv/bin/python pi_matrix.py` so the Pi advertises the BLE service.
+In a separate Pi terminal or SSH session, run `bluetoothctl`, then enter:
+
+```text
+power on
+agent DisplayYesNo
+default-agent
+pairable on
+discoverable on
+show
 ```
 
-Start pairing from the phone or PC within two minutes. If both sides show a
-code, make sure they match and type `yes` in the Pi terminal. If the phone or PC
-asks for a code, enter the one shown in the Pi terminal. The matrix keeps
-running after the pairing window closes. Launch normally for devices that are
-already paired.
+If an agent is already registered, continue with `default-agent`. Leave this
+session open. In Windows Settings, choose **Bluetooth & devices → Add device →
+Bluetooth** and select the Pi using its name from `show`. Confirm matching codes on both
+sides and approve only the device you just selected.
+
+Use `devices Paired` and `info AA:BB:CC:DD:EE:FF` in bluetoothctl with the
+remote device's address. Check for `Paired: yes` and `Bonded: yes` if shown.
+If Windows paired only over classic Bluetooth, launch the sender while the
+agent is open and approve any BLE pairing request. Check that live readings
+appear on the PC Telemetry page. If necessary, remove the stale pairing on
+both devices and repeat setup with the matrix advertising.
+
+After setup, run `discoverable off`, `pairable off`, then `quit` in bluetoothctl.
+The OS retains the bond. The display needs no interactive terminal for normal use.
+
+### Everyday use
 
 Run `Launch-PC-Telemetry.cmd` from the Windows companion repository. Click the
 LED Matrix icon in the Windows notification area and use **Previous** or
-**Next** to cycle through Clock & Weather, PC Telemetry, Now Playing and Image.
+**Next** to cycle through Clock & Weather, PC Telemetry and Image.
 Update both Windows checkouts and the Pi checkout, then restart both apps.
 
 The Pi advertises the service while its app runs and requests readings once per
@@ -144,57 +159,14 @@ Both characteristics require an encrypted connection for writes.
 Unavailable values use `255` for percentages, `-32768` for temperature, and
 `4294967295` for VRAM. Each request expires after five seconds.
 
-## Music and images
+## Images and GIFs
 
-**Now Playing** asks for the current Windows media session once per second
-while visible. Start YouTube Music in a browser with Windows media controls.
-The 52-pixel disc spins during playback and freezes on pause. The white title and
-blue artist share one line that scrolls if needed. The progress bar fills when
-the player reports a duration. Missing
-art uses a generic record. No session or 15 seconds without updates shows only
-a grey circle.
 
 **Image** shows the most recent successful **Upload image or GIF…** from the
 Windows tray controls. The Pi loops animated GIF frames locally. Content stays
 in memory until replaced or the app restarts. No network share is needed.
 
-Music requests use `<BBI` (version 1, type 1, cached cover CRC32) on the existing
-telemetry notification characteristic. Media uses encrypted writes with response
-to `d26e63c7-5dea-448c-8aba-3bfb56c6f455`. Each chunk starts with `<BBII`
-(version, music=1 or image=2, byte offset, total bytes). Album art is 44 × 44 RGB,
-sent only on cache misses. Image payloads are zlib-compressed sequences of
-`<H` frame delay in milliseconds and 4096 RGB332 pixels per frame.
-
-## Android phone notifications
-
-Build or install the LED Matrix app from the `led_matrix_android` project in the
-parent workspace. With the Pi app running in `--pair` mode, select **Find
-matrix** on the phone, pick the Pi, and follow the pairing prompts on the phone
-and in the Pi terminal. Use **Send test alert** to confirm reception.
-Then enable notification access on the phone and select the apps to forward.
-
-The panel shows the app name, its icon, and any available preview for four
-seconds, then returns to the selected page. Android can set a header color
-for each app or override it when a sender name or phrase matches. PC telemetry
-requests pause while the alert is visible. The display keeps up to three
-pending alerts and drops the oldest pending alert when the queue fills.
-
-Phone alerts use encrypted writes with response to characteristic
-`d26e63c7-5dea-448c-8aba-3bfb56c6f453` on the existing Bluetooth service.
-Each write carries up to 20 bytes. The first byte is version `1` and the second
-contains the zero-based chunk index in the low seven bits and the final-chunk
-flag in the high bit. Concatenated chunk payloads contain the app name's byte
-length, the UTF-8 app name (1–32 bytes), and the UTF-8 preview (0–72 bytes).
-Incomplete transfers expire after ten seconds. The app can handle a connected
-phone and PC when the Pi's Bluetooth stack accepts both links.
-
-Styled alerts use the encrypted characteristic
-`d26e63c7-5dea-448c-8aba-3bfb56c6f454` and version `2` in the same chunk
-format. The payload is the app name length, icon length (`0` or `144`), three
-RGB accent bytes, the UTF-8 app name, the UTF-8 preview, and the icon bytes.
-The icon is a row-major 12 × 12 RGB332 bitmap with zero for transparency.
-The original characteristic still handles alerts from older versions of the
-Android app.
+The PC sends compressed image data in encrypted writes with a ten-byte header (`<BBII`) containing version 1, image type 2, offset and total compressed length.
 
 ## Update
 
@@ -209,4 +181,4 @@ If you originally set up the project with `pip`, run the installation steps
 above once after pulling the update. The sync removes the old virtual
 environment copy of Pillow so Python imports the OS copy.
 
-Restart the app with your page and GPIO mapping arguments.
+Restart the app with your chosen page.

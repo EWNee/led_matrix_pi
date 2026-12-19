@@ -6,24 +6,20 @@ import zlib
 
 from PIL import Image
 
-from media_protocol import (
-    CHUNK, FRAME_SIZE, FRAME_TIME, IMAGE, LIMITS, MAX_FRAMES, MAX_WRITE,
-    MUSIC, MUSIC_REQUEST, VERSION, decode_track,
+from protocol import (
+    CHUNK, FRAME_SIZE, FRAME_TIME, IMAGE, MAX_IMAGE_BYTES, MAX_FRAMES, MAX_WRITE,
+    PIXELS, RGB332, MEDIA_VERSION,
 )
-from music_display import MusicDisplay
 
 
-PALETTE = bytes(channel for p in range(256) for channel in (
-    (p >> 5) * 255 // 7, ((p >> 2) & 7) * 255 // 7, (p & 3) * 255 // 3,
-))
+PALETTE = []
+for color in RGB332:
+    PALETTE.extend(color)
 
 
 def decode_image(payload):
     stream = zlib.decompressobj()
-    try:
-        data = stream.decompress(payload, FRAME_SIZE * MAX_FRAMES + 1)
-    except zlib.error as error:
-        raise ValueError('Corrupt image') from error
+    data = stream.decompress(payload, FRAME_SIZE * MAX_FRAMES + 1)
     if not stream.eof or stream.unused_data or not data or len(data) % FRAME_SIZE:
         raise ValueError('Invalid image frames')
     frames, ends = [], []
@@ -32,7 +28,7 @@ def decode_image(payload):
         duration, = FRAME_TIME.unpack_from(data, offset)
         elapsed += max(20, duration)
         ends.append(elapsed)
-        frame = Image.frombytes('P', (64, 64), data[offset + FRAME_TIME.size:offset + FRAME_SIZE])
+        frame = Image.frombytes('P', (PIXELS, PIXELS), data[offset + FRAME_TIME.size:offset + FRAME_SIZE])
         frame.putpalette(PALETTE)
         frames.append(frame.convert('RGB'))
     return frames, ends
@@ -40,51 +36,38 @@ def decode_image(payload):
 
 class MediaPages:
     def __init__(self):
-        self.pending = {}
-        self.music = MusicDisplay()
-        self.cover = b''
-        self.next_request = 0
+        self.sender = None
         self.frames = []
         self.ends = []
         self.started = 0
 
-    def request_music(self, send, now):
-        if send and now >= self.next_request:
-            send(MUSIC_REQUEST.pack(VERSION, MUSIC, zlib.crc32(self.cover)))
-            self.next_request = now + 1
-
     def receive(self, peer, packet):
-        if not CHUNK.size < len(packet) <= MAX_WRITE:
-            raise ValueError('Invalid media chunk size')
+        if not peer or not CHUNK.size < len(packet) <= MAX_WRITE:
+            raise ValueError('Invalid media sender or chunk size')
         version, kind, offset, total = CHUNK.unpack_from(packet)
-        if version != VERSION or kind not in LIMITS or total > LIMITS[kind]:
+        chunk = packet[CHUNK.size:]
+        if version != MEDIA_VERSION or kind != IMAGE or total > MAX_IMAGE_BYTES or offset + len(chunk) > total:
             raise ValueError('Invalid media header')
-        # One buffer per type, so music can update during a long GIF upload.
+
         if offset == 0:
-            self.pending[kind] = (peer, total, bytearray())
-        entry = self.pending.get(kind)
-        if not entry or entry[:2] != (peer, total) or len(entry[2]) != offset:
+            self.sender, self.total, self.data = peer, total, bytearray()
+        if peer != self.sender or total != self.total or len(self.data) != offset:
             raise ValueError('Out-of-order media chunk')
-        data = entry[2]
-        if offset + len(packet) - CHUNK.size > total:
-            raise ValueError('Oversized media chunk')
-        data.extend(packet[CHUNK.size:])
-        if len(data) < total:
+        self.data.extend(chunk)
+        if len(self.data) < total:
             return
-        del self.pending[kind]
-        if kind == IMAGE:
-            self.frames, self.ends = decode_image(data)
-            self.started = monotonic()
-        else:
-            track = decode_track(bytes(data), self.cover)
-            self.music.update(track, monotonic())
-            self.cover = track['cover'] if track else b''
+        self.sender = None
+        # Keep the last good upload until every replacement frame decodes.
+        self.frames, self.ends = decode_image(self.data)
+        self.started = monotonic()
 
     def image_frame(self, now):
         if not self.frames:
             return None, 250
         if len(self.frames) == 1:
             return self.frames[0], 250
-        elapsed = int((now - self.started) * 1000) % self.ends[-1]
+        # Wrap elapsed time into one loop, then find the first frame ending after it.
+        loop_ms = self.ends[-1]
+        elapsed = int((now - self.started) * 1000) % loop_ms
         index = bisect_right(self.ends, elapsed)
         return self.frames[index], min(250, self.ends[index] - elapsed)

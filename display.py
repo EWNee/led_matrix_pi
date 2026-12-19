@@ -1,3 +1,77 @@
+"""Draw 64 x 64 RGB frames for the LED panel."""
+
+from PIL import Image, ImageDraw
+
+from protocol import PIXELS
+
+
+WHITE = "#edfafb"
+DIM = "#90aab6"
+TELEMETRY_LABELS = ("CPU", "RAM", "GPU", "VRAM")
+
+
+def fit_text(text, width=PIXELS - 4):
+    text = " ".join(text.split())
+    if bitmap_width(text) <= width:
+        return text
+    while bitmap_width(text.rstrip() + "…") > width:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def center(draw, text, y, scale=1, color=DIM, row_scale=None):
+    x = (PIXELS - bitmap_width(text) * scale) // 2
+    draw_bitmap_text(draw, text, x, y, scale, color, row_scale=row_scale)
+
+
+def draw_clock_weather(now, weather, status):
+    frame = Image.new("RGB", (PIXELS, PIXELS))
+    draw = ImageDraw.Draw(frame)
+    time = now.strftime("%I:%M").lstrip("0")
+    center(draw, time, 5, 3, WHITE, row_scale=4)
+    center(draw, f"{now:%p}  {now:%a %b} {now.day}", 29, 1, WHITE)
+    draw.line((4, 38, 59, 38), fill="#28404b")
+
+    if weather is None:
+        center(draw, status, 49)
+    else:
+        temperature = degrees(weather.current) + "F"
+        if weather.is_forecast:
+            temperature = "FCST " + temperature
+        center(draw, temperature, 42)
+        center(draw, f"L {degrees(weather.low)}   H {degrees(weather.high)}", 49)
+        center(draw, fit_text(weather.condition), 56)
+    return frame
+
+
+def degrees(value):
+    if value is None:
+        return "—°"
+    return f"{value}°"
+
+
+def draw_telemetry(readings, status=None):
+    frame = Image.new("RGB", (PIXELS, PIXELS))
+    draw = ImageDraw.Draw(frame)
+    center(draw, "PC STATS", 3, 2, "#55e1c2")
+    draw.line((4, 15, 59, 15), fill="#28404b")
+    if status:
+        center(draw, status, 32, color="#ffca65")
+    else:
+        for index, label in enumerate(TELEMETRY_LABELS):
+            y = 21 + 11 * index
+            value = readings[index]
+            draw_bitmap_text(draw, label, 4, y, 1, DIM)
+            draw_bitmap_text(draw, value, 60 - bitmap_width(value), y, 1, WHITE)
+    return frame
+
+
+def draw_image_prompt():
+    frame = Image.new("RGB", (PIXELS, PIXELS))
+    center(ImageDraw.Draw(frame), "UPLOAD IMAGE", 29)
+    return frame
+
+
 # Tom Thumb glyphs by Brian Swetland and Robey Pointer, used under CC0.
 # https://okulo.org/2010/01/23/tiny-monospace-font.html
 # Each number is one row of dots, with the leftmost dot in the highest bit.
